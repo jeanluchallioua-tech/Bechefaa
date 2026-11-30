@@ -95,9 +95,18 @@ class ProductionRecipeTests(unittest.TestCase):
         cola=next(x for x in fixed['items'] if x['id']=='item_70')
         self.assertEqual(next(x['price'] for x in cola['price_info']['overrides'] if x['id']=='item_4'),165)
 
-    def test_unexpected_falafel_price_blocks_preview(self):
+    def test_changed_falafel_price_is_preserved_and_drinks_remain_included(self):
         raw=recipes();raw['payload']['menu']['items'][0]['price_info']['price']=1900
-        with self.assertRaises(ValueError):menu.make_preview(raw,DEST)
+        fixed=menu.make_preview(raw,DEST)['document']['menu']
+        items={x['id']:x for x in fixed['items']}
+        self.assertEqual(items['item_2']['price_info']['price'],1900)
+        self.assertEqual(next(x['price'] for x in items['item_70']['price_info']['overrides'] if x['id']=='item_2'),0)
+
+    def test_invalid_falafel_price_still_blocks_preview(self):
+        for price in (-1, 12.5, True, None):
+            with self.subTest(price=price):
+                raw=recipes();raw['payload']['menu']['items'][0]['price_info']['price']=price
+                with self.assertRaises(ValueError):menu.make_preview(raw,DEST)
 
     def test_inferred_diet_labels_are_not_published_or_written_to_source(self):
         raw=recipes();raw['payload']['menu']['items'][0]['diets']=['dairy_free','vegetarian']
