@@ -1,0 +1,40 @@
+name: Promotions preproduction review (isolated database)
+on:
+  push:
+    branches: [promotions-preproduction-review-2026-11-30]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  promotions:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: disposable-ci-only
+          POSTGRES_DB: deliveroo_ci
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DELIVEROO_TEST_DATABASE_URL: postgresql://postgres:disposable-ci-only@127.0.0.1:5432/deliveroo_ci
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install Flask==3.1.2 'psycopg[binary]==3.2.10' Pillow==11.3.0
+      - name: Python syntax
+        run: python -m compileall -q wsgi_caisse.py clean_caisse
+      - name: Promotion contracts and isolated PostgreSQL
+        run: python -m unittest discover -s tests -p 'test_omnichannel_promotions*.py' -v
+      - name: Promotion JavaScript syntax
+        run: |
+          python -c "from clean_caisse.omnichannel_promotions_ui import HTML; from pathlib import Path; Path('/tmp/promotion-ui.js').write_text(HTML.split('<script>')[1].split('</script>')[0])"
+          node --check /tmp/promotion-ui.js
