@@ -44,7 +44,16 @@ def probe_deliveroo_sandbox(*, env=None, opener=None):
         return permission_diagnostic("DELIVEROO",configured=True,oauth_status=status,granted_scopes=scopes)
     except HTTPError as exc:
         status = exc.code
-        exc.close()
-        return permission_diagnostic("DELIVEROO",configured=True,oauth_status=status)
+        code = "unknown"
+        try:
+            data = json.loads(exc.read(8192)) if exc.fp is not None else {}
+            allowed = {"invalid_client", "invalid_scope", "unauthorized_client", "invalid_request", "unsupported_grant_type", "access_denied", "server_error", "temporarily_unavailable"}
+            if isinstance(data, dict) and isinstance(data.get("error"), str) and data["error"] in allowed:
+                code = data["error"]
+        except (ValueError, OSError):
+            pass
+        finally:
+            exc.close()
+        return {**permission_diagnostic("DELIVEROO",configured=True,oauth_status=status), "oauth_http_status":status, "oauth_error":code}
     except (URLError,TimeoutError,ValueError,OSError):
         return permission_diagnostic("DELIVEROO",configured=True,oauth_status=503)
