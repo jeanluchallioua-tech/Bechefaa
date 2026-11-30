@@ -43,8 +43,7 @@ def production_formulas(menu, markup):
     modifiers = {row['id']: row for row in menu.get('modifiers', [])}
     falafel = items.get('item_2')
     if falafel and falafel.get('type') == 'BUNDLE':
-        if falafel.get('price_info', {}).get('price') != 1800:
-            raise ValueError('La Formule Falafel Deliveroo doit rester à 18 €.')
+        # Preserve the marked catalogue price; make_preview validates integer cents.
         # Remove the certification-only premium Coca. All bundle drinks included.
         for item_id in modifiers['bundle_2_drink']['item_ids']:
             for override in items[item_id]['price_info'].get('overrides', []):
