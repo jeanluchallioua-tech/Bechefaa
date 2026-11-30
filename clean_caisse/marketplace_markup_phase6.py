@@ -1,18 +1,18 @@
 """Phase 6 — gestion des majorations marketplace BÉCHÉFAA.
 
-Stocke séparément les pourcentages Uber Eats et Deliveroo. Valeur initiale 15 %.
+Stocke séparément les pourcentages Uber Eats et Deliveroo. Valeur initiale 20 %.
 Aucun prix du catalogue RESTO/SITE n'est modifié.
 """
 from decimal import Decimal, InvalidOperation
 from flask import jsonify, request, Response
 
-DEFAULTS={"UBER_EATS":Decimal("15.00"),"DELIVEROO":Decimal("15.00")}
+DEFAULTS={"UBER_EATS":Decimal("20.00"),"DELIVEROO":Decimal("20.00")}
 
 def register_marketplace_markup_phase6(app, db):
     def ensure(conn):
         conn.execute("""CREATE TABLE IF NOT EXISTS marketplace_markup_settings(
             channel TEXT PRIMARY KEY,
-            percentage NUMERIC(6,2) NOT NULL DEFAULT 15.00,
+            percentage NUMERIC(6,2) NOT NULL DEFAULT 20.00,
             updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
         )""")
         for channel,value in DEFAULTS.items():
@@ -26,8 +26,8 @@ def register_marketplace_markup_phase6(app, db):
         rows=conn.execute("SELECT channel,percentage,updated_at FROM marketplace_markup_settings ORDER BY channel").fetchall()
         out={r["channel"]:float(r["percentage"]) for r in rows}
         return {
-            "UBER_EATS":out.get("UBER_EATS",15.0),
-            "DELIVEROO":out.get("DELIVEROO",15.0),
+            "UBER_EATS":out.get("UBER_EATS",20.0),
+            "DELIVEROO":out.get("DELIVEROO",20.0),
         }
 
     @app.get("/api/marketplace/markups-phase6")
@@ -42,18 +42,24 @@ def register_marketplace_markup_phase6(app, db):
 
     @app.post("/api/marketplace/markups-phase6")
     def marketplace_markups_post_phase6():
-        payload=request.get_json(silent=True) or {}
+        payload=request.get_json(silent=True)
+        if not isinstance(payload,dict):
+            return jsonify({"ok":False,"error":"Paramètres invalides"}),400
         source=payload.get("markups") if isinstance(payload.get("markups"),dict) else payload
         values={}
         for channel in DEFAULTS:
-            raw=source.get(channel,15)
+            if channel not in source:
+                continue
+            raw=source[channel]
             try:
                 pct=Decimal(str(raw)).quantize(Decimal("0.01"))
             except (InvalidOperation,ValueError,TypeError):
                 return jsonify({"ok":False,"error":"Pourcentage invalide pour "+channel}),400
-            if pct < 0 or pct > 100:
+            if not pct.is_finite() or pct < 0 or pct > 100:
                 return jsonify({"ok":False,"error":"Le pourcentage doit être compris entre 0 et 100"}),400
             values[channel]=pct
+        if not values:
+            return jsonify({"ok":False,"error":"Aucune majoration fournie"}),400
         try:
             with db() as conn:
                 with conn.transaction():
