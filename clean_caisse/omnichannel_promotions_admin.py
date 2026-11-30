@@ -2,6 +2,7 @@
 import time
 from datetime import datetime, timezone
 from .omnichannel_promotions_lifecycle_store import ensure_lifecycle_schema, transition_campaign
+from .omnichannel_promotions_lifecycle import campaign_status
 from flask import jsonify, request, session
 from .security_pin_phase44 import COOKIE_NAME
 from .omnichannel_promotions import validate_promotion
@@ -50,7 +51,11 @@ def register_omnichannel_promotions_admin(app, db, *, allowed_origin):
                            ORDER BY created_at DESC,id LIMIT 200"""
                     ).fetchall()
                     campaigns = [get_promotion(conn, row["id"]) for row in rows]
-            return jsonify(ok=True, promotions=campaigns)
+            now = datetime.now(timezone.utc)
+            for campaign in campaigns:
+                campaign["effective_status"] = campaign_status(campaign, now)
+            return jsonify(ok=True, promotions=campaigns,
+                           transitions_enabled=app.config.get("BECHEFAA_PROMOTION_TRANSITIONS_ENABLED") is True)
         except Exception:
             app.logger.exception("Promotion list unavailable")
             return unavailable()
