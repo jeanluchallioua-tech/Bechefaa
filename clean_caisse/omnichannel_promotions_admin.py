@@ -1,5 +1,7 @@
-"""Administration API for draft campaigns only; not registered automatically."""
+"""Administration API for campaigns; no external publication."""
 import time
+from datetime import datetime, timezone
+from .omnichannel_promotions_lifecycle_store import ensure_lifecycle_schema, transition_campaign
 from flask import jsonify, request, session
 from .security_pin_phase44 import COOKIE_NAME
 from .omnichannel_promotions import validate_promotion
@@ -94,4 +96,33 @@ def register_omnichannel_promotions_admin(app, db, *, allowed_origin):
             return jsonify(ok=False, error="Paramètres de promotion invalides"), 400
         except Exception:
             app.logger.exception("Promotion draft update unavailable")
+            return unavailable()
+
+    @app.post("/api/admin/omnichannel-promotions/<uuid:promotion_id>/transition")
+    def promotion_transition(promotion_id):
+        if not valid_write():
+            return jsonify(ok=False, error="Origine ou format de requête invalide"), 403
+        if app.config.get("BECHEFAA_PROMOTION_TRANSITIONS_ENABLED") is not True:
+            return jsonify(ok=False, error="Validation des campagnes désactivée"), 409
+        try:
+            with db() as conn:
+                with conn.transaction():
+                    if not is_promotion_admin(conn):
+                        return denied()
+                    payload = request.get_json(silent=True)
+                    if (not isinstance(payload, dict)
+                            or payload.get("action") not in ("approve", "pause", "resume", "end")
+                            or payload.get("confirmation") is not True
+                            or type(payload.get("version")) is not int
+                            or payload["version"] < 1):
+                        return jsonify(ok=False, error="Action, version ou confirmation invalide"), 400
+                    ensure_schema(conn)
+                    ensure_lifecycle_schema(conn)
+                    campaign = transition_campaign(conn, promotion_id, payload["version"],
+                                                   payload["action"], datetime.now(timezone.utc), actor="ADMIN")
+            return jsonify(ok=True, promotion=campaign, publication_performed=False)
+        except ValueError:
+            return jsonify(ok=False, error="Transition impossible ou version modifiée. Rechargez la liste."), 409
+        except Exception:
+            app.logger.exception("Promotion transition unavailable")
             return unavailable()
