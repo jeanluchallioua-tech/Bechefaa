@@ -126,17 +126,17 @@ def _modifier_type(name):
 def _markup_percentage(conn):
     conn.execute("""CREATE TABLE IF NOT EXISTS marketplace_markup_settings(
         channel TEXT PRIMARY KEY,
-        percentage NUMERIC(6,2) NOT NULL DEFAULT 15.00,
+        percentage NUMERIC(6,2) NOT NULL DEFAULT 20.00,
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     )""")
     conn.execute(
         """INSERT INTO marketplace_markup_settings(channel,percentage)
-           VALUES('DELIVEROO',15.00) ON CONFLICT(channel) DO NOTHING"""
+           VALUES('DELIVEROO',20.00) ON CONFLICT(channel) DO NOTHING"""
     )
     row = conn.execute(
         "SELECT percentage FROM marketplace_markup_settings WHERE channel='DELIVEROO'"
     ).fetchone()
-    return _money(row["percentage"] if row else 15)
+    return _money(row["percentage"] if row else 20)
 
 
 def _marked_price(value, percentage):
