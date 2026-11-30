@@ -1,5 +1,6 @@
 """Opt-in sandbox OAuth diagnostic. Never calls promotion mutation endpoints."""
 import json
+from base64 import b64encode
 import os
 from urllib.parse import urlencode
 from urllib.request import Request, build_opener, HTTPRedirectHandler
@@ -15,7 +16,9 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
-def probe_deliveroo_sandbox(*, env=None, opener=None):
+def probe_deliveroo_sandbox(*, env=None, opener=None, mode='promotions'):
+    if mode not in ('promotions', 'standard', 'promotions_basic'):
+        raise ValueError('Unsupported diagnostic mode')
     env = os.environ if env is None else env
     if (env.get("BECHEFAA_PROMOTIONS_OAUTH_PROBE_ENABLED") != "1"
             or not env.get("CC_APP_ID")
@@ -28,11 +31,17 @@ def probe_deliveroo_sandbox(*, env=None, opener=None):
     secret = env.get("BECHEFAA_DELIVEROO_CLIENT_SECRET", "").strip()
     if not client or not secret:
         return permission_diagnostic("DELIVEROO")
-    request = Request(AUTH + "/oauth2/token",
-                      data=urlencode({"client_id":client,"client_secret":secret,
-                                      "grant_type":"client_credentials","scope":"promotions"}).encode(),
-                      headers={"Content-Type":"application/x-www-form-urlencoded"},
-                      method="POST")
+    fields = {"grant_type":"client_credentials"}
+    headers = {"Content-Type":"application/x-www-form-urlencoded"}
+    if mode == "promotions_basic":
+        headers["Authorization"] = "Basic " + b64encode((client + ":" + secret).encode()).decode("ascii")
+        fields["scope"] = "promotions"
+    else:
+        fields.update(client_id=client, client_secret=secret)
+        if mode == "promotions":
+            fields["scope"] = "promotions"
+    request = Request(AUTH + "/oauth2/token", data=urlencode(fields).encode(),
+                      headers=headers, method="POST")
     try:
         with (opener or build_opener(NoRedirect())).open(request, timeout=15) as response:
             status = response.status
@@ -57,3 +66,15 @@ def probe_deliveroo_sandbox(*, env=None, opener=None):
         return {**permission_diagnostic("DELIVEROO",configured=True,oauth_status=status), "oauth_http_status":status, "oauth_error":code}
     except (URLError,TimeoutError,ValueError,OSError):
         return permission_diagnostic("DELIVEROO",configured=True,oauth_status=503)
+
+
+def compare_deliveroo_sandbox(*, env=None, opener=None):
+    """Two independent sandbox token requests; no campaign calls."""
+    standard = probe_deliveroo_sandbox(env=env, opener=opener, mode="standard")
+    if standard.get("diagnostic") == "blocked_environment":
+        return standard
+    promotions = probe_deliveroo_sandbox(env=env, opener=opener, mode="promotions_basic")
+    return {**promotions, "standard_authentication":standard.get("authentication","not_checked"),
+            "standard_http_status":standard.get("oauth_http_status"),
+            "standard_oauth_error":standard.get("oauth_error"),
+            "promotion_auth_method":"http_basic"}
