@@ -131,3 +131,24 @@ def register_omnichannel_promotions_admin(app, db, *, allowed_origin):
         except Exception:
             app.logger.exception("Promotion transition unavailable")
             return unavailable()
+
+    @app.post("/api/admin/omnichannel-promotions/diagnostics/deliveroo")
+    def promotion_deliveroo_diagnostic():
+        if not valid_write():
+            return jsonify(ok=False, error="Origine ou format de requête invalide"), 403
+        try:
+            with db() as conn:
+                if not is_promotion_admin(conn):
+                    return denied()
+            payload = request.get_json(silent=True)
+            if not isinstance(payload, dict) or payload.get("confirmation") is not True:
+                return jsonify(ok=False, error="Confirmation requise"), 400
+            from .omnichannel_promotions_oauth_probe import probe_deliveroo_sandbox
+            result = probe_deliveroo_sandbox()
+            response = jsonify(ok=True, diagnostic=result, publication_performed=False)
+            response.headers["Cache-Control"] = "no-store"
+            return response
+        except Exception:
+            # Do not log exceptions from OAuth transport: they may contain credentials.
+            app.logger.warning("Promotion OAuth diagnostic unavailable")
+            return unavailable()
