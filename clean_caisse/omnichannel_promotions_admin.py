@@ -1,0 +1,97 @@
+"""Administration API for draft campaigns only; not registered automatically."""
+import time
+from flask import jsonify, request, session
+from .security_pin_phase44 import COOKIE_NAME
+from .omnichannel_promotions import validate_promotion
+from .omnichannel_promotions_store import ensure_schema, create_draft, get_promotion, update_draft
+
+
+def is_promotion_admin(conn):
+    if session.get("caisse_auth") is not True:
+        return False
+    token = request.cookies.get(COOKIE_NAME, "")
+    if not token or len(token) > 256:
+        return False
+    row = conn.execute(
+        """SELECT s.user_key FROM caisse_security_sessions s
+           JOIN caisse_security_users u ON u.user_key=s.user_key
+           WHERE s.token=%s AND s.expires_at>%s AND s.user_key='ADMIN'
+           AND u.pin_hash IS NOT NULL AND u.pin_hash<>''""",
+        (token, int(time.time() * 1000)),
+    ).fetchone()
+    return bool(row and row["user_key"] == "ADMIN")
+
+
+def register_omnichannel_promotions_admin(app, db, *, allowed_origin):
+    if not isinstance(allowed_origin, str) or not allowed_origin.startswith("https://"):
+        raise ValueError("Explicit HTTPS administration origin required")
+
+    def denied():
+        return jsonify(ok=False, error="Authentification administrateur requise"), 403
+
+    def unavailable():
+        return jsonify(ok=False, error="Gestion des promotions indisponible"), 503
+
+    def valid_write():
+        return request.headers.get("Origin") == allowed_origin and request.is_json
+
+    @app.get("/api/admin/omnichannel-promotions")
+    def promotion_list():
+        try:
+            with db() as conn:
+                with conn.transaction():
+                    if not is_promotion_admin(conn):
+                        return denied()
+                    ensure_schema(conn)
+                    rows = conn.execute(
+                        """SELECT id FROM caisse_omnichannel_promotions
+                           ORDER BY created_at DESC,id LIMIT 200"""
+                    ).fetchall()
+                    campaigns = [get_promotion(conn, row["id"]) for row in rows]
+            return jsonify(ok=True, promotions=campaigns)
+        except Exception:
+            app.logger.exception("Promotion list unavailable")
+            return unavailable()
+
+    @app.post("/api/admin/omnichannel-promotions")
+    def promotion_create():
+        if not valid_write():
+            return jsonify(ok=False, error="Origine ou format de requête invalide"), 403
+        try:
+            with db() as conn:
+                with conn.transaction():
+                    if not is_promotion_admin(conn):
+                        return denied()
+                    payload = request.get_json(silent=True)
+                    validate_promotion(payload)
+                    ensure_schema(conn)
+                    campaign = create_draft(conn, payload)
+            return jsonify(ok=True, promotion=campaign), 201
+        except ValueError:
+            return jsonify(ok=False, error="Paramètres de promotion invalides"), 400
+        except Exception:
+            app.logger.exception("Promotion draft creation unavailable")
+            return unavailable()
+
+    @app.put("/api/admin/omnichannel-promotions/<uuid:promotion_id>")
+    def promotion_update(promotion_id):
+        if not valid_write():
+            return jsonify(ok=False, error="Origine ou format de requête invalide"), 403
+        try:
+            with db() as conn:
+                with conn.transaction():
+                    if not is_promotion_admin(conn):
+                        return denied()
+                    payload = request.get_json(silent=True)
+                    validate_promotion(payload)
+                    ensure_schema(conn)
+                    try:
+                        campaign = update_draft(conn, promotion_id, payload.get("version"), payload)
+                    except ValueError:
+                        return jsonify(ok=False, error="Brouillon modifié ou non éditable. Rechargez la liste."), 409
+            return jsonify(ok=True, promotion=campaign)
+        except ValueError:
+            return jsonify(ok=False, error="Paramètres de promotion invalides"), 400
+        except Exception:
+            app.logger.exception("Promotion draft update unavailable")
+            return unavailable()
