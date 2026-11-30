@@ -292,3 +292,15 @@ register_deliveroo_production_menu_phase6(app, db)
 # Read-only Google Ads administration.
 from clean_caisse.google_ads_admin import register_google_ads_admin
 register_google_ads_admin(app, db)
+
+
+# Draft-only marketing module: explicit opt-in and explicit trusted origin.
+import os as _promotion_os
+if _promotion_os.environ.get("BECHEFAA_OMNICHANNEL_PROMOTIONS_ENABLED") == "1":
+    from clean_caisse.omnichannel_promotions_admin import register_omnichannel_promotions_admin
+    from clean_caisse.omnichannel_promotions_ui import register_omnichannel_promotions_ui
+    register_omnichannel_promotions_admin(
+        app, db, allowed_origin=_promotion_os.environ.get("BECHEFAA_PROMOTIONS_ADMIN_ORIGIN", "")
+    )
+    register_omnichannel_promotions_ui(app)
+    app.config["BECHEFAA_OMNICHANNEL_PROMOTIONS_ENABLED"] = True
