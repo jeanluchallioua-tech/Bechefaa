@@ -98,14 +98,14 @@ class AdminPromotionTests(unittest.TestCase):
         self.assertEqual(self.client.post(URL + "/activate", json={}, headers={"Origin": ORIGIN}).status_code, 404)
 
     def test_diagnostic_requires_admin(self):
-        with patch("clean_caisse.omnichannel_promotions_oauth_probe.probe_deliveroo_sandbox") as probe:
+        with patch("clean_caisse.omnichannel_promotions_oauth_probe.compare_deliveroo_sandbox") as probe:
             response = self.client.post(URL+"/diagnostics/deliveroo",json={"confirmation":True},headers={"Origin":ORIGIN})
             self.assertEqual(response.status_code,403)
             probe.assert_not_called()
 
     def test_diagnostic_requires_confirmation_and_origin(self):
         self.authorize()
-        with patch("clean_caisse.omnichannel_promotions_oauth_probe.probe_deliveroo_sandbox") as probe:
+        with patch("clean_caisse.omnichannel_promotions_oauth_probe.compare_deliveroo_sandbox") as probe:
             self.assertEqual(self.client.post(URL+"/diagnostics/deliveroo",json={},headers={"Origin":ORIGIN}).status_code,400)
             self.assertEqual(self.client.post(URL+"/diagnostics/deliveroo",json={"confirmation":True},headers={"Origin":"https://other.example.test"}).status_code,403)
             probe.assert_not_called()
@@ -113,7 +113,7 @@ class AdminPromotionTests(unittest.TestCase):
     def test_diagnostic_returns_sanitized_result_without_publication(self):
         self.authorize()
         result={"provider":"DELIVEROO","authentication":"confirmed","scope":"confirmed","publication_allowed":False}
-        with patch("clean_caisse.omnichannel_promotions_oauth_probe.probe_deliveroo_sandbox",return_value=result) as probe:
+        with patch("clean_caisse.omnichannel_promotions_oauth_probe.compare_deliveroo_sandbox",return_value=result) as probe:
             response=self.client.post(URL+"/diagnostics/deliveroo",json={"confirmation":True},headers={"Origin":ORIGIN})
         self.assertEqual(response.status_code,200)
         self.assertEqual(response.json["diagnostic"],result)

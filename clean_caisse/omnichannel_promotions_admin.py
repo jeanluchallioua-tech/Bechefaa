@@ -143,8 +143,8 @@ def register_omnichannel_promotions_admin(app, db, *, allowed_origin):
             payload = request.get_json(silent=True)
             if not isinstance(payload, dict) or payload.get("confirmation") is not True:
                 return jsonify(ok=False, error="Confirmation requise"), 400
-            from .omnichannel_promotions_oauth_probe import probe_deliveroo_sandbox
-            result = probe_deliveroo_sandbox()
+            from .omnichannel_promotions_oauth_probe import compare_deliveroo_sandbox
+            result = compare_deliveroo_sandbox()
             response = jsonify(ok=True, diagnostic=result, publication_performed=False)
             response.headers["Cache-Control"] = "no-store"
             return response

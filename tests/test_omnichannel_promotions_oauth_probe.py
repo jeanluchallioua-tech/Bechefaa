@@ -5,7 +5,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs
 
 from clean_caisse.omnichannel_promotions_oauth_probe import (
-    AUTH, PRODUCTION_APP, probe_deliveroo_sandbox,
+    AUTH, PRODUCTION_APP, probe_deliveroo_sandbox, compare_deliveroo_sandbox,
 )
 
 
@@ -102,3 +102,29 @@ class OAuthProbeTests(unittest.TestCase):
         opener.open.return_value.__enter__.return_value.read.return_value = b"invalid"
         result = probe_deliveroo_sandbox(env=environment(),opener=opener)
         self.assertEqual(result["authentication"],"unavailable")
+
+    def test_comparison_uses_distinct_authentication_methods(self):
+        from io import BytesIO
+        from base64 import b64encode
+        opener = transport({"access_token":"fake-token"})
+        success = opener.open.return_value
+        failure = HTTPError(AUTH,400,"bad request",{},BytesIO(b'{"error":"invalid_scope","error_description":"fake-secret"}'))
+        opener.open.side_effect = [success,failure]
+        result = compare_deliveroo_sandbox(env=environment(),opener=opener)
+        requests = [call.args[0] for call in opener.open.call_args_list]
+        self.assertEqual(len(requests),2)
+        self.assertNotIn("scope",parse_qs(requests[0].data.decode()))
+        self.assertEqual(parse_qs(requests[0].data.decode())["client_id"],["fake-client"])
+        self.assertEqual(parse_qs(requests[1].data.decode()),{"grant_type":["client_credentials"],"scope":["promotions"]})
+        self.assertEqual(requests[1].get_header("Authorization"),"Basic "+b64encode(b"fake-client:fake-secret").decode())
+        self.assertEqual(result["standard_authentication"],"confirmed")
+        self.assertEqual(result["oauth_error"],"invalid_scope")
+        self.assertEqual(result["oauth_http_status"],400)
+        self.assertFalse(result["publication_allowed"])
+        self.assertNotIn("fake-secret",json.dumps(result))
+
+    def test_comparison_blocked_in_production(self):
+        opener = transport()
+        result = compare_deliveroo_sandbox(env=environment(CC_APP_ID=PRODUCTION_APP),opener=opener)
+        self.assertEqual(result["diagnostic"],"blocked_environment")
+        opener.open.assert_not_called()
