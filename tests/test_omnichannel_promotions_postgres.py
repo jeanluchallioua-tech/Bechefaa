@@ -56,3 +56,50 @@ class PromotionStoreTests(unittest.TestCase):
 
     def test_unknown_id(self):
         self.assertIsNone(get_promotion(self.conn, str(uuid4())))
+
+    def test_local_campaign_lifecycle_and_checkout(self):
+        from datetime import datetime
+        from clean_caisse.omnichannel_promotions_lifecycle_store import ensure_lifecycle_schema, transition_campaign
+        from clean_caisse.omnichannel_promotions_local import reconcile_local_channel
+        from clean_caisse.omnichannel_promotions_checkout import quote_local_checkout
+        now = datetime.fromisoformat("2026-12-03T12:00:00+01:00")
+        ensure_lifecycle_schema(self.conn)
+        saved = create_draft(self.conn, draft())
+        pid = saved["id"]
+        lines = [{"product_id":"burger","quantity":2,"base_cents":1200,"extra_cents":200}]
+        self.assertEqual(quote_local_checkout(self.conn,lines,"SITE",now,enabled=True)["total_cents"],2800)
+        approved = transition_campaign(self.conn,pid,1,"approve",now,actor="ADMIN")
+        self.assertEqual(approved["version"],2)
+        self.assertEqual(reconcile_local_channel(self.conn,pid,"SITE",now),"disabled")
+        self.assertEqual(reconcile_local_channel(self.conn,pid,"SITE",now,checkout_ready=True),"published")
+        self.assertEqual(reconcile_local_channel(self.conn,pid,"SITE",now,checkout_ready=True),"noop")
+        self.assertEqual(quote_local_checkout(self.conn,lines,"SITE",now,enabled=True)["total_cents"],1600)
+        self.assertEqual(quote_local_checkout(self.conn,lines,"RESTO",now,enabled=True)["total_cents"],2800)
+        self.assertEqual(quote_local_checkout(self.conn,lines,"SITE",now)["total_cents"],2800)
+        transition_campaign(self.conn,pid,2,"pause",now,actor="ADMIN")
+        self.assertEqual(quote_local_checkout(self.conn,lines,"SITE",now,enabled=True)["total_cents"],2800)
+        self.assertEqual(reconcile_local_channel(self.conn,pid,"SITE",now,checkout_ready=True),"revoked")
+        transition_campaign(self.conn,pid,3,"resume",now,actor="ADMIN")
+        self.assertEqual(reconcile_local_channel(self.conn,pid,"SITE",now,checkout_ready=True),"published")
+        after = datetime.fromisoformat("2026-12-16T00:00:00+01:00")
+        self.assertEqual(quote_local_checkout(self.conn,lines,"SITE",after,enabled=True)["total_cents"],2800)
+        transition_campaign(self.conn,pid,4,"expire",after,actor="SYSTEM")
+        self.assertEqual(reconcile_local_channel(self.conn,pid,"SITE",after,checkout_ready=True),"revoked")
+        current = get_promotion(self.conn,pid)
+        self.assertEqual(current["channel_states"]["DELIVEROO"],"not_published")
+        self.assertEqual(current["channel_states"]["UBER_EATS"],"not_published")
+        events = self.conn.execute("SELECT action,actor,version FROM caisse_omnichannel_promotion_events WHERE promotion_id=%s ORDER BY version",(pid,)).fetchall()
+        self.assertEqual([(e["action"],e["actor"],e["version"]) for e in events],
+                         [("approve","ADMIN",2),("pause","ADMIN",3),("resume","ADMIN",4),("expire","SYSTEM",5)])
+
+    def test_transition_rejects_unauthorized_actor_and_stale_version(self):
+        from datetime import datetime
+        from clean_caisse.omnichannel_promotions_lifecycle_store import ensure_lifecycle_schema, transition_campaign
+        now = datetime.fromisoformat("2026-12-03T12:00:00+01:00")
+        ensure_lifecycle_schema(self.conn)
+        pid = create_draft(self.conn,draft())["id"]
+        for version,actor in [(1,"CAISSE"),(1,"SYSTEM"),(2,"ADMIN")]:
+            with self.assertRaises(ValueError):
+                transition_campaign(self.conn,pid,version,"approve",now,actor=actor)
+        self.assertEqual(get_promotion(self.conn,pid)["state"],"draft")
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) AS n FROM caisse_omnichannel_promotion_events").fetchone()["n"],0)
