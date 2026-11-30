@@ -1,6 +1,6 @@
 import json
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, MagicMock
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs
 
@@ -21,7 +21,7 @@ def environment(**changes):
 
 
 def transport(payload=None, status=200):
-    opener = Mock()
+    opener = MagicMock()
     response = opener.open.return_value.__enter__.return_value
     response.status = status
     response.read.return_value = json.dumps(payload if payload is not None else {
