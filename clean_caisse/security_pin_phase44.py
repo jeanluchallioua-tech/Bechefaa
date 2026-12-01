@@ -28,6 +28,7 @@ def register_security_pin_phase44(app, db, ensure_order_schema):
         conn.execute("ALTER TABLE caisse_orders ADD COLUMN IF NOT EXISTS table_label TEXT NULL")
         conn.execute("ALTER TABLE caisse_orders ADD COLUMN IF NOT EXISTS cancellation_hidden BOOLEAN NOT NULL DEFAULT FALSE")
         conn.execute("ALTER TABLE caisse_orders ADD COLUMN IF NOT EXISTS payment_status TEXT NOT NULL DEFAULT 'À ENCAISSER'")
+        conn.execute("ALTER TABLE caisse_orders ADD COLUMN IF NOT EXISTS payment_method TEXT NULL")
         conn.execute("ALTER TABLE caisse_orders ADD COLUMN IF NOT EXISTS paid_amount NUMERIC(12,2) NOT NULL DEFAULT 0")
         conn.execute("ALTER TABLE caisse_orders ADD COLUMN IF NOT EXISTS z_closure_id BIGINT NULL")
         conn.execute("""CREATE TABLE IF NOT EXISTS caisse_security_users (
