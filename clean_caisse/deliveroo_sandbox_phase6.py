@@ -711,6 +711,20 @@ small{color:#53636c}</style></head><body>
 <form id="form"><label for="pin">PIN de la caisse</label>
 <input id="pin" type="password" autocomplete="off" required>
 <button type="submit">Afficher le diagnostic</button></form>
+<hr><h2>Test Deliveroo : 2 frites et 2 hot-dogs</h2>
+<form id="test-basket"><label for="basket-pin">PIN de la caisse</label>
+<input id="basket-pin" type="password" required autocomplete="off">
+<button>Envoyer la commande remisée en sandbox</button></form>
+<p id="basket-result" role="status"></p>
+<script>
+document.getElementById('test-basket').onsubmit=async e=>{
+ e.preventDefault();const field=document.getElementById('basket-pin'),button=e.target.querySelector('button');
+ const pin=field.value;field.value='';button.disabled=true;
+ try{const r=await fetch('/api/deliveroo/test-fries-hotdog',{method:'POST',headers:{'X-Diagnostic-Pin':pin}});
+ document.getElementById('basket-result').textContent=JSON.stringify(await r.json());}
+ catch{document.getElementById('basket-result').textContent='Réponse indisponible';}finally{button.disabled=false;}
+};
+</script>
 <hr><h2>Commande remisée Deliveroo 9034</h2>
 <p>Récupération en préproduction depuis la trace existante, sans renvoyer de commande à Deliveroo.</p>
 <form id="recover-9034"><label for="recover-pin">PIN de la caisse</label>
@@ -742,6 +756,52 @@ table('Tickets Deliveroo',data.tickets||[],[['Numéro','num'],['Identifiant POS'
 }catch(err){state.textContent='Erreur de chargement : '+err.message}});
 </script></body></html>
 """)
+
+    @app.post("/api/deliveroo/test-fries-hotdog")
+    def test_fries_hotdog():
+        if os.getenv("CC_APP_ID") != "app_fad0809f-954d-47e7-983d-afb7c3867cd0" or os.getenv("BECHEFAA_DELIVEROO_ORDER_BRIDGE_ENABLED") != "1":
+            return jsonify(ok=False, error="preproduction_only"), 403
+        pin = (os.getenv("BECHEFAA_CAISSE_PIN") or "").strip()
+        if not pin or not hmac.compare_digest(pin, request.headers.get("X-Diagnostic-Pin", "")):
+            return jsonify(ok=False, error="PIN incorrect"), 403
+        if (os.getenv("BECHEFAA_DELIVEROO_AUTH_URL") or "https://auth-sandbox.developers.deliveroo.com").rstrip("/") != "https://auth-sandbox.developers.deliveroo.com":
+            return jsonify(ok=False, error="sandbox_auth_required"), 409
+
+        def money(cents):
+            return {"fractional": cents, "currency_code": "EUR"}
+
+        items = [{"name": name, "pos_item_id": plu, "quantity": 2, "unit_price": money(price),
+                  "total_price": money(2 * price), "discount_amount": money(price), "modifiers": []}
+                 for name, plu, price in (("Frites Maison", "63", 600), ("Hot-dog", "41", 1560))]
+        body = {"order_type": "delivery", "market": "fr", "items": items, "offer_discount": money(2160),
+                "order_notes": "Test BECHEFAA frites et hot-dogs", "test_webhooks": {"new": "10s", "accepted": "20s"}}
+        try:
+            token = _oauth_token()
+        except (OSError, ValueError, RuntimeError):
+            return jsonify(ok=False, stage="sandbox_orders_oauth"), 502
+        # Commit a reservation before dispatch, including across web workers and ambiguous timeouts.
+        with db() as conn:
+            conn.execute("""CREATE TABLE IF NOT EXISTS deliveroo_test_order_runs
+                            (name TEXT PRIMARY KEY, result JSONB NOT NULL)""")
+            row = conn.execute("""INSERT INTO deliveroo_test_order_runs(name,result)
+                                  VALUES ('fries-hotdog-v1','{"state":"dispatch_pending"}')
+                                  ON CONFLICT DO NOTHING RETURNING name""").fetchone()
+            if not row:
+                previous = conn.execute("SELECT result FROM deliveroo_test_order_runs WHERE name='fries-hotdog-v1'").fetchone()
+                return jsonify(previous["result"])
+        req = urllib.request.Request("https://api-sandbox.developers.deliveroo.com/order/v1/orders/test_order/create",
+                data=json.dumps(body).encode(), headers={"Authorization": "Bearer " + token,
+                "Content-Type": "application/json", "Accept": "application/json"}, method="POST")
+        try:
+            with urllib.request.urlopen(req,timeout=20) as response:
+                result = {"state":"submitted", "provider_http_status":response.status}
+        except urllib.error.HTTPError as exc:
+            result = {"state":"provider_response", "provider_http_status":exc.code}
+        except OSError:
+            result = {"state":"outcome_unknown"}
+        with db() as conn:
+            conn.execute("UPDATE deliveroo_test_order_runs SET result=%s::jsonb WHERE name='fries-hotdog-v1'", (json.dumps(result),))
+        return jsonify(result)
 
     @app.post("/api/deliveroo/repair-payment-48")
     def deliveroo_repair_payment_48():
