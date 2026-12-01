@@ -8,12 +8,55 @@ import os
 import urllib.parse
 import urllib.request
 import time
+from copy import deepcopy
 from datetime import datetime, timezone, timedelta
 from urllib.error import HTTPError
 
 from flask import jsonify, request, Response
 
 from .deliveroo_menu_builder_phase6 import build_deliveroo_menu_preview, prepare_deliveroo_price_patch, verify_deliveroo_price_publication
+
+
+class _NoMenuDownloadRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def _read_published_menu(metadata):
+    if "menu" in metadata or "items" in metadata:
+        return metadata
+    url = metadata.get("s3_url")
+    if not isinstance(url, str):
+        raise ValueError("Lien de lecture du menu absent")
+    parsed = urllib.parse.urlsplit(url)
+    if (
+        parsed.scheme != "https"
+        or parsed.netloc != "partner-menu-uploads-dp-production.s3.eu-west-1.amazonaws.com"
+        or not parsed.path.startswith("/LiveMenu/")
+        or not parsed.path.endswith("/liveUpload.json")
+    ):
+        raise ValueError("Lien de lecture du menu inattendu")
+    opener = urllib.request.build_opener(_NoMenuDownloadRedirect())
+    with opener.open(url, timeout=15) as response:
+        document = response.read(10_000_001)
+    if len(document) > 10_000_000:
+        raise ValueError("Menu publié trop volumineux")
+    return json.loads(document)
+
+
+def _granola_price_trial(menu, action):
+    changes = {"raise": (100, 110), "restore": (110, 100)}
+    before, after = changes[action]
+    desired = deepcopy(menu)
+    items = desired.get("menu", desired)["items"]
+    if {item["id"] for item in items} != {"granola", "orange_juice", "whole_milk"}:
+        raise ValueError("Le menu de démonstration attendu est absent")
+    granola = next(item for item in items if item["id"] == "granola")
+    if granola["price_info"]["price"] != before:
+        raise ValueError("Le prix de départ du Granola est différent du prix attendu")
+    granola["price_info"]["price"] = after
+    result = prepare_deliveroo_price_patch(desired, menu)
+    return result["candidate"], before, after
 
 
 def _oauth_token():
@@ -2193,6 +2236,107 @@ def register_deliveroo_menu_upload_phase6(app, db):
                 "detail":str(exc)
             }),500
 
+    @app.get("/administration/deliveroo-essai-granola")
+    def granola_trial_page():
+        return Response("""<!doctype html><html lang="fr"><meta charset="utf-8">
+<title>Essai Granola · Sandbox</title><h1>Prix du Granola en sandbox</h1>
+<p>Après la hausse, garder cette page ouverte pour le retour à 1,00 €.</p>
+<button id="run">Tester 1,10 € puis rétablir 1,00 €</button>
+<button id="restore">Rétablir 1,00 €</button><p role="status" id="status"></p>
+<script>
+const statusLine=document.getElementById("status");
+const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+async function call(action,publish=false){
+  const res=await fetch("/api/admin/deliveroo/sandbox-granola-price-trial",{
+    method:"POST",headers:{"Content-Type":"application/json"},
+    body:JSON.stringify({action,publish})});
+  const data=await res.json();
+  if(!data.ok)throw Error(data.error||("Étape "+data.stage+" · HTTP "+(data.provider_http_status||res.status)));
+  return data;
+}
+async function verify(cents){
+  for(let i=0;i<24;i++){
+    if((await call("read")).current_cents===cents)return;
+    await pause(5000);
+  }
+  throw Error("Prix demandé encore non confirmé par Deliveroo.");
+}
+async function start(raise){
+  const buttons=document.querySelectorAll("button");
+  buttons.forEach(b=>b.disabled=true);
+  try{
+    if(raise){
+      statusLine.textContent="Envoi du prix de 1,10 €…";
+      await call("raise",true);
+      await verify(110);
+      statusLine.textContent="1,10 € relu. Restauration après le délai Deliveroo…";
+      await pause(62000);
+    }
+    if((await call("read")).current_cents!==100) await call("restore",true);
+    await verify(100);
+    statusLine.textContent=raise?"Essai terminé. 1,10 € puis 1,00 € relus sur Deliveroo.":"1,00 € confirmé sur Deliveroo.";
+  }catch(e){statusLine.textContent=e.message+" Vérifier la restauration avant de quitter.";}
+  finally{buttons.forEach(b=>b.disabled=false);}
+}
+document.getElementById("run").onclick=()=>start(true);
+document.getElementById("restore").onclick=()=>start(false);
+</script></html>""",content_type="text/html; charset=utf-8")
+
+    @app.post("/api/admin/deliveroo/sandbox-granola-price-trial")
+    def deliveroo_sandbox_granola_price_trial():
+        api_host = "https://api-sandbox.developers.deliveroo.com"
+        auth_host = "https://auth-sandbox.developers.deliveroo.com"
+        if (
+            os.getenv("BECHEFAA_DELIVEROO_API_URL", api_host).rstrip("/") != api_host
+            or os.getenv("BECHEFAA_DELIVEROO_AUTH_URL", auth_host).rstrip("/") != auth_host
+        ):
+            return jsonify(ok=False, error="Sandbox uniquement"), 403
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict) or body.get("action") not in ("read", "raise", "restore"):
+            return jsonify(ok=False, error="Action attendue : raise ou restore"), 400
+        publish = body.get("publish") is True
+        if publish:
+            from .omnichannel_promotions_admin import is_promotion_admin
+            if request.headers.get("Origin") != "https://app-fad0809f-954d-47e7-983d-afb7c3867cd0.cleverapps.io":
+                return jsonify(ok=False, error="Origine de préproduction requise"), 403
+            with db() as conn:
+                if not is_promotion_admin(conn):
+                    return jsonify(ok=False, error="Session administrateur requise"), 403
+        brand = "bceaa87a-74db-434e-b548-6da7e7de67a6"
+        path = "/brands/" + brand + "/menus/bechefaa-menu-01"
+        stage = "oauth"
+        try:
+            token = _oauth_token()
+            stage = "menu_read"
+            status, metadata = _api_json(api_host + "/menu/v3" + path, token)
+            if not 200 <= status < 300:
+                return jsonify(ok=False, stage=stage, provider_http_status=status), 502
+            menu = _read_published_menu(metadata)
+            stage = "prepare"
+            if body["action"] == "read":
+                matches = [item for item in menu.get("menu", menu)["items"] if item.get("id") == "granola"]
+                if len(matches) != 1:
+                    raise ValueError("Granola introuvable")
+                return jsonify(ok=True, current_cents=matches[0]["price_info"]["price"])
+            candidate, before, after = _granola_price_trial(menu, body["action"])
+            result = dict(item_id="granola", current_cents=before, target_cents=after)
+            if not publish:
+                return jsonify(ok=True, submitted=False, **result)
+            stage = "submit"
+            status, _ = _api_json(
+                api_host + "/menu/v1" + path, token, method="PUT",
+                payload={"site_ids": ["101"], "menu": candidate.get("menu", candidate)},
+            )
+            accepted = 200 <= status < 300
+            return jsonify(ok=accepted, submitted=accepted, confirmed=False,
+                           provider_http_status=status, **result), 202 if accepted else 502
+        except (ValueError, KeyError, TypeError, AttributeError):
+            return jsonify(ok=False, stage=stage, error="Menu ou prix de départ inattendu"), 422
+        except OSError as exc:
+            return jsonify(ok=False, stage=stage, provider_http_status=getattr(exc, "code", None)), 502
+        except RuntimeError:
+            return jsonify(ok=False, stage=stage, error="Connexion Deliveroo indisponible"), 502
+
     @app.post("/api/deliveroo/price-diagnostic-phase6")
     def deliveroo_price_diagnostic_phase6():
         # Reuse the existing V3 read path; never publish from this endpoint.
@@ -2204,15 +2348,19 @@ def register_deliveroo_menu_upload_phase6(app, db):
         if status != 200:
             return remote, status
         try:
+            published = _read_published_menu(remote.get_json()["response"])
             preview = build_deliveroo_menu_preview(db)
-            result = verify_deliveroo_price_publication(preview["payload"], remote.get_json()["response"])
+            result = verify_deliveroo_price_publication(preview["payload"], published)
             try:
-                prepare_deliveroo_price_patch(preview["payload"], remote.get_json()["response"])
+                prepare_deliveroo_price_patch(preview["payload"], published)
                 readiness = {"candidate_prepared": True, "block_reason": None}
             except ValueError as exc:
                 readiness = {"candidate_prepared": False, "block_reason": str(exc)}
             return jsonify({"ok": True, "markup_percentage": preview["markup_percentage"],
                             **result, **readiness, "publication_enabled": False})
+        except (OSError, TimeoutError):
+            return jsonify({"ok": False, "error": "Lecture du fichier Deliveroo impossible",
+                            "upload_performed": False}), 502
         except (ValueError, KeyError, TypeError, AttributeError):
             return jsonify({"ok": False, "error": "Format du menu incompatible", "upload_performed": False}), 422
 
