@@ -713,7 +713,7 @@ small{color:#53636c}</style></head><body>
 <p>Récupération en préproduction depuis la trace existante, sans renvoyer de commande à Deliveroo.</p>
 <form id="recover-9034"><label for="recover-pin">PIN de la caisse</label>
 <input id="recover-pin" type="password" autocomplete="off" required>
-<button type="submit">Vérifier et corriger le paiement Deliveroo de la commande 9034</button></form>
+<button type="submit">Corriger le paiement du ticket 48</button></form>
 <p id="recover-state" role="status"></p>
 <hr><h2>Correction du ticket 43</h2><p>Commande Deliveroo 3541 — uniquement en préproduction.</p>
 <form id="repair-form"><label for="repair-pin">PIN de la caisse</label>
@@ -722,7 +722,7 @@ small{color:#53636c}</style></head><body>
 <p id="repair-state" role="status"></p>
 <p id="state" role="status"></p><div id="result"></div>
 <script>
-document.getElementById('recover-9034').addEventListener('submit',async e=>{e.preventDefault();const field=document.getElementById('recover-pin'),status=document.getElementById('recover-state');const pin=field.value;field.value='';if(!confirm('Rapprocher le paiement de la commande Deliveroo 9034 en préproduction ?'))return;const button=e.target.querySelector('button');button.disabled=true;try{const response=await fetch('/api/deliveroo/recover-discount-order-9034',{method:'POST',headers:{'X-Diagnostic-Pin':pin},cache:'no-store'});const data=await response.json();status.textContent=JSON.stringify(data);}catch(err){status.textContent='Erreur : '+err.message}finally{button.disabled=false}});
+document.getElementById('recover-9034').addEventListener('submit',async e=>{e.preventDefault();const field=document.getElementById('recover-pin'),status=document.getElementById('recover-state');const pin=field.value;field.value='';if(!confirm('Rapprocher le paiement de la commande Deliveroo 9034 en préproduction ?'))return;const button=e.target.querySelector('button');button.disabled=true;try{const response=await fetch('/api/deliveroo/repair-payment-48',{method:'POST',headers:{'X-Diagnostic-Pin':pin},cache:'no-store'});const data=await response.json();status.textContent=JSON.stringify(data);}catch(err){status.textContent='Erreur : '+err.message}finally{button.disabled=false}});
 const form=document.getElementById('form'),state=document.getElementById('state'),out=document.getElementById('result');
 document.getElementById('repair-form').addEventListener('submit',async e=>{e.preventDefault();const status=document.getElementById('repair-state');const field=document.getElementById('repair-pin');const pin=field.value;field.value='';if(!confirm('Corriger uniquement le ticket Deliveroo 43 en À emporter ?'))return;status.textContent='Correction en cours…';try{const res=await fetch('/api/deliveroo/repair-customer-collect-43',{method:'POST',headers:{'X-Diagnostic-Pin':pin},cache:'no-store'});const data=await res.json().catch(()=>({}));status.textContent=res.ok&&data.ok?(data.result==='already_correct'?'Ticket 43 déjà corrigé.':'Ticket 43 corrigé en À emporter Deliveroo.'):('Correction non effectuée : '+(data.error||'HTTP '+res.status));}catch(err){status.textContent='Correction non effectuée : '+err.message;}});
 function cell(row,value){const td=document.createElement('td');td.textContent=value==null?'—':(typeof value==='object'?JSON.stringify(value):String(value));row.appendChild(td)}
@@ -740,6 +740,46 @@ table('Tickets Deliveroo',data.tickets||[],[['Numéro','num'],['Identifiant POS'
 }catch(err){state.textContent='Erreur de chargement : '+err.message}});
 </script></body></html>
 """)
+
+    @app.post("/api/deliveroo/repair-payment-48")
+    def deliveroo_repair_payment_48():
+        if os.environ.get("CC_APP_ID", "").strip() != "app_fad0809f-954d-47e7-983d-afb7c3867cd0":
+            return jsonify({"ok": False, "error": "preproduction_only"}), 403
+        if os.environ.get("BECHEFAA_DELIVEROO_ORDER_BRIDGE_ENABLED", "").strip() != "1":
+            return jsonify({"ok": False, "error": "bridge_disabled"}), 403
+        expected = (os.environ.get("BECHEFAA_CAISSE_PIN") or "").strip()
+        supplied = (request.headers.get("X-Diagnostic-Pin") or "").strip()
+        if not expected or not hmac.compare_digest(expected, supplied):
+            return jsonify({"ok": False, "error": "PIN incorrect"}), 403
+        import uuid
+        external_id = "fr:6044a42b-b404-432a-a34c-fc0279f89794"
+        pos_id = "deliveroo-" + uuid.uuid5(uuid.NAMESPACE_URL, external_id).hex
+        stage = "lecture_ticket"
+        try:
+            with db() as conn:
+                with conn.transaction():
+                    row = conn.execute("""SELECT num,total,payment,payment_status,payment_method,
+                                                 paid_amount,z_closure_id,status,sales_channel
+                                          FROM caisse_orders WHERE id=%s FOR UPDATE""", (pos_id,)).fetchone()
+                    if not row or row["num"] != 48 or row["sales_channel"] != "DELIVEROO" or row["total"] != 11:
+                        return jsonify({"ok": False, "error": "Ticket Deliveroo 48 à 11 EUR non identifié"}), 409
+                    if row["payment_status"] == "PAYÉE" and row["payment_method"] == "DELIVEROO" and row["paid_amount"] == row["total"]:
+                        return jsonify({"ok": True, "result": "already_correct", "ticket": 48})
+                    if (row["payment"] != "PAYÉ EN LIGNE" or row["payment_status"] != "À ENCAISSER"
+                            or row["paid_amount"] != 0 or row["payment_method"] or row["z_closure_id"] is not None
+                            or row["status"] in ("Annulée", "Remboursée")):
+                        return jsonify({"ok": False, "error": "État de paiement incompatible avec la correction"}), 409
+                    stage = "verification_transactions"
+                    if conn.execute("SELECT 1 FROM caisse_payment_transactions WHERE order_id=%s LIMIT 1", (pos_id,)).fetchone():
+                        return jsonify({"ok": False, "error": "Transaction de caisse déjà présente"}), 409
+                    stage = "correction_paiement"
+                    conn.execute("""UPDATE caisse_orders SET payment_status='PAYÉE',payment_method='DELIVEROO',
+                                    paid_amount=total WHERE id=%s""", (pos_id,))
+            return jsonify({"ok": True, "result": "corrected", "ticket": 48})
+        except Exception as exc:
+            app.logger.exception("Sandbox ticket 48 payment reconciliation failed")
+            return jsonify({"ok": False, "error": "Correction impossible", "stage": stage,
+                            "sqlstate": getattr(exc, "sqlstate", None)}), 500
 
     @app.post("/api/deliveroo/recover-discount-order-9034")
     def deliveroo_recover_discount_order_9034():
