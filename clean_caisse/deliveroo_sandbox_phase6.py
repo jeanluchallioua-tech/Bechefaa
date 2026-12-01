@@ -326,6 +326,10 @@ def register_deliveroo_sandbox_phase6(app, db):
                 scheduled_start_ms = int(start_dt.timestamp() * 1000)
             except (ValueError, OverflowError) as exc:
                 raise ValueError("invalid scheduled start_preparing_at") from exc
+        cash_due = order.get("cash_due")
+        if isinstance(cash_due, dict):
+            cash_due = cash_due.get("fractional", "unknown")
+        prepaid = cash_due in (None, False, 0, "0", "0.00")
         now = int(time.time() * 1000)
         pos_id = "deliveroo-" + uuid.uuid5(uuid.NAMESPACE_URL, external_id).hex
         with db() as conn:
@@ -338,6 +342,15 @@ def register_deliveroo_sandbox_phase6(app, db):
                 conn.execute("LOCK TABLE caisse_orders IN EXCLUSIVE MODE")
                 existing = conn.execute("SELECT id FROM caisse_orders WHERE id=%s", (pos_id,)).fetchone()
                 if existing:
+                    if prepaid:
+                        conn.execute("""UPDATE caisse_orders
+                            SET payment_status='PAYÉE', payment_method='DELIVEROO', paid_amount=total
+                            WHERE id=%s AND sales_channel='DELIVEROO' AND payment='PAYÉ EN LIGNE'
+                              AND total=%s AND payment_status='À ENCAISSER' AND paid_amount=0
+                              AND payment_method IS NULL AND z_closure_id IS NULL
+                              AND UPPER(status) NOT IN ('ANNULÉE','REMBOURSÉE')
+                              AND NOT EXISTS (SELECT 1 FROM caisse_payment_transactions WHERE order_id=%s)""",
+                            (pos_id,total,pos_id))
                     return "duplicate"
                 # Never resurrect a terminal order if its updates arrived out of order.
                 prior_events = conn.execute(
@@ -376,9 +389,12 @@ def register_deliveroo_sandbox_phase6(app, db):
                                   or address_data.get("postal_code") or "").strip()
                 city = str(delivery.get("city") or address_data.get("city") or "").strip()
                 conn.execute("""INSERT INTO caisse_orders
-                    (id,num,customer_name,phone,address,postal_code,city,source,sales_channel,payment,status,total,created_at,updated_at)
-                    VALUES (%s,%s,%s,%s,%s,%s,%s,%s,'DELIVEROO','PAYÉ EN LIGNE','À préparer',%s,%s,%s)""",
-                    (pos_id,num,customer_name,phone,address,postal_code,city,pos_source,total,now,now))
+                    (id,num,customer_name,phone,address,postal_code,city,source,sales_channel,status,total,created_at,updated_at,payment_status,payment,payment_method,paid_amount)
+                    VALUES (%s,%s,%s,%s,%s,%s,%s,%s,'DELIVEROO','À préparer',%s,%s,%s,%s,%s,%s,%s)""",
+                    (pos_id,num,customer_name,phone,address,postal_code,city,pos_source,total,now,now,
+                     "PAYÉE" if prepaid else "À ENCAISSER",
+                     "PAYÉ EN LIGNE" if prepaid else "À ENCAISSER",
+                     "DELIVEROO" if prepaid else None,total if prepaid else 0))
                 if scheduled_start_ms is not None:
                     conn.execute(
                         "INSERT INTO deliveroo_kitchen_schedule (order_id, start_preparing_at_ms) VALUES (%s, %s)",
@@ -697,7 +713,7 @@ small{color:#53636c}</style></head><body>
 <p>Récupération en préproduction depuis la trace existante, sans renvoyer de commande à Deliveroo.</p>
 <form id="recover-9034"><label for="recover-pin">PIN de la caisse</label>
 <input id="recover-pin" type="password" autocomplete="off" required>
-<button type="submit">Importer la commande 9034 en préproduction</button></form>
+<button type="submit">Vérifier et corriger le paiement Deliveroo de la commande 9034</button></form>
 <p id="recover-state" role="status"></p>
 <hr><h2>Correction du ticket 43</h2><p>Commande Deliveroo 3541 — uniquement en préproduction.</p>
 <form id="repair-form"><label for="repair-pin">PIN de la caisse</label>
@@ -706,7 +722,7 @@ small{color:#53636c}</style></head><body>
 <p id="repair-state" role="status"></p>
 <p id="state" role="status"></p><div id="result"></div>
 <script>
-document.getElementById('recover-9034').addEventListener('submit',async e=>{e.preventDefault();const field=document.getElementById('recover-pin'),status=document.getElementById('recover-state');const pin=field.value;field.value='';if(!confirm('Importer uniquement la commande Deliveroo 9034 dans la caisse de préproduction ?'))return;const button=e.target.querySelector('button');button.disabled=true;try{const response=await fetch('/api/deliveroo/recover-discount-order-9034',{method:'POST',headers:{'X-Diagnostic-Pin':pin},cache:'no-store'});const data=await response.json();status.textContent=JSON.stringify(data);}catch(err){status.textContent='Erreur : '+err.message}finally{button.disabled=false}});
+document.getElementById('recover-9034').addEventListener('submit',async e=>{e.preventDefault();const field=document.getElementById('recover-pin'),status=document.getElementById('recover-state');const pin=field.value;field.value='';if(!confirm('Rapprocher le paiement de la commande Deliveroo 9034 en préproduction ?'))return;const button=e.target.querySelector('button');button.disabled=true;try{const response=await fetch('/api/deliveroo/recover-discount-order-9034',{method:'POST',headers:{'X-Diagnostic-Pin':pin},cache:'no-store'});const data=await response.json();status.textContent=JSON.stringify(data);}catch(err){status.textContent='Erreur : '+err.message}finally{button.disabled=false}});
 const form=document.getElementById('form'),state=document.getElementById('state'),out=document.getElementById('result');
 document.getElementById('repair-form').addEventListener('submit',async e=>{e.preventDefault();const status=document.getElementById('repair-state');const field=document.getElementById('repair-pin');const pin=field.value;field.value='';if(!confirm('Corriger uniquement le ticket Deliveroo 43 en À emporter ?'))return;status.textContent='Correction en cours…';try{const res=await fetch('/api/deliveroo/repair-customer-collect-43',{method:'POST',headers:{'X-Diagnostic-Pin':pin},cache:'no-store'});const data=await res.json().catch(()=>({}));status.textContent=res.ok&&data.ok?(data.result==='already_correct'?'Ticket 43 déjà corrigé.':'Ticket 43 corrigé en À emporter Deliveroo.'):('Correction non effectuée : '+(data.error||'HTTP '+res.status));}catch(err){status.textContent='Correction non effectuée : '+err.message;}});
 function cell(row,value){const td=document.createElement('td');td.textContent=value==null?'—':(typeof value==='object'?JSON.stringify(value):String(value));row.appendChild(td)}
