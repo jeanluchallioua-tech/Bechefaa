@@ -172,7 +172,7 @@ def register_security_pin_phase44(app, db, ensure_order_schema):
                     if not user:
                         return jsonify({"ok": False, "error": "Authentification PIN requise"}), 403
                     rows = conn.execute("""SELECT id,num,customer_name,source,status,total,table_number,table_label,
-                                                  payment_status,paid_amount,z_closure_id,created_at
+                                                  payment_status,payment_method,paid_amount,z_closure_id,created_at
                                            FROM caisse_orders
                                            WHERE COALESCE(cancellation_hidden,FALSE)=FALSE
                                              AND UPPER(COALESCE(status,''))<>'ANNULÉE'
@@ -192,7 +192,8 @@ def register_security_pin_phase44(app, db, ensure_order_schema):
                 unpaid = float(r.get("paid_amount") or 0) <= 0 and ps in {"À ENCAISSER", "A ENCAISSER", "NON PAYÉE", "NON PAYEE"} and r.get("z_closure_id") is None
                 orders.append({
                     "id": r["id"], "num": r["num"], "label": label, "status": r["status"], "total": float(r["total"] or 0),
-                    "payment_status": r.get("payment_status"), "unpaid_cancellable": unpaid,
+                    "payment_status": ("PAYÉ DELIVEROO" if ps == "PAYÉE" and r.get("payment_method") == "DELIVEROO"
+                                       else r.get("payment_status")), "unpaid_cancellable": unpaid,
                 })
             return jsonify({"ok": True, "user": {"key": user["user_key"], "label": user["label"]}, "orders": orders})
         except Exception as exc:
