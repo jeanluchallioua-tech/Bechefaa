@@ -23,12 +23,14 @@ class PromotionUiTests(unittest.TestCase):
         self.assertIn('href="/administration/coupons-site"', html)
         self.assertIn('href="/administration/publicite-site"', html)
 
-    def test_page_contains_four_channels_and_draft_only_controls(self):
+    def test_page_contains_direct_channels_and_draft_only_controls(self):
         response = self.client.get("/administration/promotions")
         self.assertEqual(response.status_code, 200)
         html = response.get_data(as_text=True)
-        for channel in ("RESTO", "SITE", "DELIVEROO", "UBER_EATS"):
+        for channel in ("RESTO", "SITE"):
             self.assertIn('value="' + channel + '"', html)
+        for channel in ("DELIVEROO", "UBER_EATS"):
+            self.assertNotIn('value="' + channel + '"', html)
         self.assertIn("Enregistrer le brouillon", html)
         self.assertIn('id="workspace" hidden', html)
         self.assertIn('type="datetime-local"', html)
