@@ -277,6 +277,7 @@ def register_deliveroo_sandbox_phase6(app, db):
         import time
         import uuid
         from clean_caisse.app import ensure_order_schema
+        from clean_caisse.payment_core_phase41 import _ensure_payment_schema
         normalized = []
         total = Decimal("0")
         net_amounts = net_item_cents(order)
@@ -334,7 +335,8 @@ def register_deliveroo_sandbox_phase6(app, db):
         pos_id = "deliveroo-" + uuid.uuid5(uuid.NAMESPACE_URL, external_id).hex
         with db() as conn:
             with conn.transaction():
-                ensure_order_schema(conn)
+                _ensure_payment_schema(conn, ensure_order_schema)
+                conn.execute("ALTER TABLE caisse_orders ADD COLUMN IF NOT EXISTS z_closure_id BIGINT NULL")
                 conn.execute("""CREATE TABLE IF NOT EXISTS deliveroo_kitchen_schedule (
                     order_id TEXT PRIMARY KEY,
                     start_preparing_at_ms BIGINT NOT NULL
@@ -713,7 +715,7 @@ small{color:#53636c}</style></head><body>
 <p>Récupération en préproduction depuis la trace existante, sans renvoyer de commande à Deliveroo.</p>
 <form id="recover-9034"><label for="recover-pin">PIN de la caisse</label>
 <input id="recover-pin" type="password" autocomplete="off" required>
-<button type="submit">Corriger le paiement du ticket 48</button></form>
+<button type="submit">Vérifier le ticket 48 et corriger son paiement</button></form>
 <p id="recover-state" role="status"></p>
 <hr><h2>Correction du ticket 43</h2><p>Commande Deliveroo 3541 — uniquement en préproduction.</p>
 <form id="repair-form"><label for="repair-pin">PIN de la caisse</label>
@@ -754,10 +756,15 @@ table('Tickets Deliveroo',data.tickets||[],[['Numéro','num'],['Identifiant POS'
         import uuid
         external_id = "fr:6044a42b-b404-432a-a34c-fc0279f89794"
         pos_id = "deliveroo-" + uuid.uuid5(uuid.NAMESPACE_URL, external_id).hex
-        stage = "lecture_ticket"
+        stage = "initialisation_paiement"
         try:
             with db() as conn:
                 with conn.transaction():
+                    from clean_caisse.app import ensure_order_schema
+                    from clean_caisse.payment_core_phase41 import _ensure_payment_schema
+                    _ensure_payment_schema(conn, ensure_order_schema)
+                    conn.execute("ALTER TABLE caisse_orders ADD COLUMN IF NOT EXISTS z_closure_id BIGINT NULL")
+                    stage = "lecture_ticket"
                     row = conn.execute("""SELECT num,total,payment,payment_status,payment_method,
                                                  paid_amount,z_closure_id,status,sales_channel
                                           FROM caisse_orders WHERE id=%s FOR UPDATE""", (pos_id,)).fetchone()
