@@ -589,9 +589,11 @@ def register_religious_calendar_phase6(app, db):
                 if not config:
                     raise ValueError("Horaires habituels indisponibles.")
                 periods = _operational_periods(events, strict=True, reference_date=monday - timedelta(days=7))
-                if not any(date.fromisoformat(p["entry_at"][:10]) >= monday for p in periods):
+                week_end = monday + timedelta(days=7)
+                if not any(monday <= date.fromisoformat(p["entry_at"][:10]) < week_end for p in periods):
                     raise ValueError("Calendrier incomplet pour cette semaine.")
-                hours = weekly_opening_hours(monday, config["days"], periods, closures)
+                relevant_periods = [p for p in periods if date.fromisoformat(p["entry_at"][:10]) < week_end]
+                hours = weekly_opening_hours(monday, config["days"], relevant_periods, closures)
             except (TypeError, KeyError, ValueError) as exc:
                 return jsonify(ok=False, error=str(exc)), 422
             return jsonify(ok=True, monday=monday.isoformat(), opening_hours=hours, calls_deliveroo=False)
@@ -729,9 +731,27 @@ def register_religious_calendar_phase6(app, db):
 <label>Année hébraïque <input id="year" type="number" value="5787"></label>
 <button onclick="imp()">Importer / actualiser Hebcal</button> <button onclick="load()">Afficher</button><div id="msg"></div></div>
 <div class="box"><h2>Planning des fermetures</h2><p class="muted">Uniquement Chabbat et fêtes entraînant une fermeture. Les horaires personnalisés sont conservés après actualisation Hebcal et appliqués aux commandes du site. Deliveroo reprend ces horaires par défaut ; sa colonne permet un réglage indépendant. Ces réglages pilotent l’acceptation dans la caisse, pas les horaires publiés chez Deliveroo. Les règles Uber restent inchangées.</p><div class="planning-head"><div>Chabbat / fêtes</div><div>Fermeture BÉCHÉFAA</div><div>Reprise des commandes</div><div>Horaires personnalisés — Site</div><div>Deliveroo</div></div><div id="periods"></div></div>
+<div class="box"><h2>Aperçu des horaires Deliveroo</h2><form id="deliverooPreview"><label>Lundi de la semaine <input id="deliverooWeek" type="date" required></label> <button type="submit">Calculer les horaires</button></form><pre id="deliverooPreviewResult" role="status"></pre></div>
 <div class="box"><h2>Fermetures validées</h2><div id="closures"></div></div>
 </div><script>
 const $=id=>document.getElementById(id);
+$('deliverooPreview').onsubmit=async event=>{
+  event.preventDefault();
+  const result=$('deliverooPreviewResult');
+  result.textContent='Calcul en cours…';
+  try {
+    const params=new URLSearchParams({hebrew_year:$('year').value,deliveroo_week:$('deliverooWeek').value});
+    const response=await fetch('/api/admin/religious-calendar?'+params,{cache:'no-store'});
+    const data=await response.json();
+    if(!response.ok||!data.ok){result.textContent=data.error||'Aperçu indisponible.';return;}
+    const labels=['Lundi','Mardi','Mercredi','Jeudi','Vendredi','Samedi','Dimanche'];
+    result.textContent=['monday','tuesday','wednesday','thursday','friday','saturday','sunday'].map((day,index)=>
+      labels[index]+' — '+(data.opening_hours[day].map(slot=>slot.local_start_time+' à '+slot.local_end_time).join(', ')||'Fermé')
+    ).join('\\n');
+  } catch {
+    result.textContent='Aperçu indisponible.';
+  }
+};
 const safe=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 function hoursEditor(x,channel='site'){
   if(channel==='deliveroo')x={...x,...x.deliveroo_hours,custom_hours:x.deliveroo_custom_hours};
