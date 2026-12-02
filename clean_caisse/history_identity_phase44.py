@@ -21,12 +21,18 @@ def register_history_identity_phase44(app):
 
         html = response.get_data(as_text=True)
         marker = "function render(){"
-        helper = r'''function historyIdentity(o){
+        helper = r'''function channelLabel(o){
+    const channel=String(o.sales_channel||'').trim().toUpperCase();
+    const source=String(o.source||'').trim().toUpperCase();
+    if(channel==='DELIVEROO'||source==='DELIVEROO')return 'DELIVEROO';
+    if(['UBER','UBER_EATS','UBEREATS','UBER EATS'].includes(channel)||['UBER','UBER_EATS','UBEREATS','UBER EATS'].includes(source))return 'UBER EATS';
+    if(['SITE','SITE INTERNET','WEB'].includes(channel)||source==='SITE')return 'SITE INTERNET';
+    return 'CAISSE';
+  }
+function historyIdentity(o){
   let table=String(o.table_label||'').trim();
   if(table)return table.toUpperCase();
   let source=String(o.source||'').toUpperCase();
-  const channel=String(o.sales_channel||'').toUpperCase();
-  if(channel==='DELIVEROO')return 'LIVRAISON · DELIVEROO'+(o.customer_name?' — '+String(o.customer_name):'');
   let customer=String(o.customer_name||'').trim();
   let generic=/^client\s+(comptoir|livraison|emporter)$/i.test(customer);
   if(source==='LIVRAISON'||source==='DELIVERY')return generic||!customer?'LIVRAISON':'LIVRAISON — '+customer;
@@ -60,6 +66,13 @@ def register_history_identity_phase44(app):
         html = html.replace(
             "document.getElementById('mmsg').innerHTML='<div class=\"success\">Commande #'+esc(d.num)+' modifiée. Statut : '+esc(d.status)",
             "document.getElementById('mmsg').innerHTML='<div class=\"success\">Commande modifiée. Statut : '+esc(d.status)",
+            1,
+        )
+
+        html = html.replace(
+            '<div class="items">${esc((o.items||[])',
+            '<span class="history-origin-label" data-origin="${esc(channelLabel(o))}">${esc(channelLabel(o))}</span>'
+            '<div class="items">${esc((o.items||[])',
             1,
         )
 
@@ -123,27 +136,11 @@ def register_history_identity_phase44(app):
     for(const b of buttons){const oc=b.getAttribute('onclick')||'';let m=oc.match(/viewOrder\('([^']+)'\)/);if(!m)m=oc.match(/editOrder\('([^']+)'\)/);if(m)return m[1]}
     return null;
   }
-  function channelLabel(o){
-    const channel=String(o.sales_channel||'').trim().toUpperCase();
-    const source=String(o.source||'').trim().toUpperCase();
-    if(channel==='SITE'||source==='SITE')return 'SITE INTERNET';
-    if(channel==='DELIVEROO'||source==='DELIVEROO')return 'DELIVEROO';
-    if(['UBER','UBER_EATS','UBEREATS','UBER EATS'].includes(channel)||['UBER','UBER_EATS','UBEREATS','UBER EATS'].includes(source))return 'UBER EATS';
-    if(['CAISSE','POS','RESTAURANT'].includes(channel))return 'CAISSE';
-    return '';
-  }
   function decorateCards(){
     document.querySelectorAll('#list .order').forEach(card=>{
       const id=oid(card);if(!id)return;
       const o=(window.ORDERS||ORDERS||[]).find(x=>String(x.id)===String(id));if(!o)return;
       const info=card.querySelector('.info');if(!info)return;
-      const label=channelLabel(o);
-      let badge=info.querySelector('.history-origin-label');
-      if(label){
-        if(!badge){badge=document.createElement('span');badge.className='history-origin-label';info.appendChild(badge);}
-        if(badge.textContent!==label)badge.textContent=label;
-        if(badge.dataset.origin!==label)badge.dataset.origin=label;
-      }else if(badge){badge.remove();}
       let date=info.querySelector('.history-clean-date');if(!date){date=document.createElement('div');date.className='history-clean-date';info.appendChild(date)}
       const dateLabel=dt(o.created_at);if(date.textContent!==dateLabel)date.textContent=dateLabel;
       const view=[...card.querySelectorAll('.btn')].find(b=>String(b.textContent||'').trim()==='Voir');
