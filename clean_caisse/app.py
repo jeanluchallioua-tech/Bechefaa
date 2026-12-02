@@ -637,7 +637,7 @@ def orders_history():
             ensure_order_schema(conn)
             conn.commit()
             rows = conn.execute(
-                """SELECT id, num, customer_name, source, payment, status, total, created_at, updated_at
+                """SELECT id, num, customer_name, source, sales_channel, payment, status, total, created_at, updated_at
                    FROM caisse_orders
                    WHERE (UPPER(COALESCE(sales_channel,'')) <> 'SITE' OR status <> 'Enregistrée' OR COALESCE(paid_amount,0) > 0)
                      AND created_at >= EXTRACT(EPOCH FROM (date_trunc('day', CURRENT_TIMESTAMP AT TIME ZONE 'Europe/Paris') AT TIME ZONE 'Europe/Paris')) * 1000
@@ -681,6 +681,7 @@ def orders_history():
                 "num": row["num"],
                 "customer_name": row["customer_name"],
                 "source": row["source"],
+                "sales_channel": row["sales_channel"],
                 "ticket_type": ticket_type(row["source"]),
                 "payment": row["payment"],
                 "status": row["status"],
