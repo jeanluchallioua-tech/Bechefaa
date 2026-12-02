@@ -11,10 +11,12 @@ import json
 import urllib.parse
 import urllib.request
 import unicodedata
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from flask import Response, jsonify, request
+
+from .deliveroo_weekly_hours import weekly_opening_hours
 
 TZ = ZoneInfo("Europe/Paris")
 HEBCAL_GEONAME_ID = "2988507"  # Paris
@@ -579,6 +581,20 @@ def register_religious_calendar_phase6(app, db):
                     WHERE hebrew_year=%s OR hebrew_year IS NULL
                     ORDER BY starts_at
                 """, (year,)).fetchall()
+        week = request.args.get("deliveroo_week")
+        if week:
+            try:
+                monday = date.fromisoformat(week)
+                config = _site_hours_config()
+                if not config:
+                    raise ValueError("Horaires habituels indisponibles.")
+                periods = _operational_periods(events, strict=True, reference_date=monday - timedelta(days=7))
+                if not any(date.fromisoformat(p["entry_at"][:10]) >= monday for p in periods):
+                    raise ValueError("Calendrier incomplet pour cette semaine.")
+                hours = weekly_opening_hours(monday, config["days"], periods, closures)
+            except (TypeError, KeyError, ValueError) as exc:
+                return jsonify(ok=False, error=str(exc)), 422
+            return jsonify(ok=True, monday=monday.isoformat(), opening_hours=hours, calls_deliveroo=False)
         return jsonify({
             "ok": True,
             "timezone": "Europe/Paris",
