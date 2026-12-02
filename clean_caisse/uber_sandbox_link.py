@@ -47,6 +47,16 @@ def call_uber(url, method='GET', token=None, form=None, body=None, response_limi
                 raise ValueError('invalid response')
             return result
     except HTTPError as error:
+        if url == 'https://auth.uber.com/oauth/v2/token':
+            with error:
+                try:
+                    details = json.loads(error.read(4096))
+                except (OSError, ValueError):
+                    details = None
+            code = details.get('error') if isinstance(details, dict) else None
+            if code in ('invalid_client', 'invalid_scope', 'unauthorized_client',
+                        'invalid_request', 'unsupported_grant_type', 'access_denied'):
+                raise UberFailure(f'Uber OAuth HTTP {error.code} ({code}).') from None
         raise UberFailure('Uber a répondu HTTP ' + str(error.code) + '. Vérifiez les droits de l’application ou contactez leur support.') from None
     except (URLError, TimeoutError, ValueError):
         raise UberFailure('Réponse Uber indisponible ou invalide. Réessayez plus tard.') from None
