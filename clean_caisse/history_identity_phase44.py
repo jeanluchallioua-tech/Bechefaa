@@ -97,10 +97,11 @@ function historyIdentity(o){
 #list .order .p44-ticket-badge{display:none!important}
 #list .order>.p41-pay-btn,#list .order>.p44-refund-action-btn{display:none!important}
 #list .order .btn:not(.edit):not(.locked){min-width:74px;padding:9px 12px}
-.history-origin-label{display:inline-block;margin-top:5px;padding:3px 8px;border-radius:6px;background:#eef2f6;color:#475569;font-size:12px;font-weight:800}
-.history-origin-label[data-origin="SITE INTERNET"]{background:#dbeafe;color:#1d4ed8}
-.history-origin-label[data-origin="DELIVEROO"]{background:#ccfbf1;color:#0f766e}
-.history-origin-label[data-origin="UBER EATS"]{background:#dcfce7;color:#166534}
+.history-origin-label{display:inline-block;margin-top:5px;padding:3px 8px;border-radius:6px;background:#eef2f6;color:#344054;font-size:12px;font-weight:800}
+.history-origin-label[data-origin="CAISSE"]{background:#fef3c7;color:#78350f}
+.history-origin-label[data-origin="SITE INTERNET"]{background:#dbeafe;color:#1e3a8a}
+.history-origin-label[data-origin="DELIVEROO"]{background:#a7f3eb;color:#134e4a}
+.history-origin-label[data-origin="UBER EATS"]{background:#dcfce7;color:#14532d}
 .history-clean-date{font-size:11px;color:#98a2b3;margin-top:4px}
 .history-clean-overlay{display:none;position:fixed;inset:0;z-index:18000;background:rgba(15,23,42,.62);padding:18px;align-items:center;justify-content:center}
 .history-clean-overlay.open{display:flex}
