@@ -1103,6 +1103,21 @@ table('Tickets Deliveroo',data.tickets||[],[['Numéro','num'],['Identifiant POS'
             with urllib.request.urlopen(req, timeout=12) as response:
                 hours = json.load(response)["opening_hours"]
             return jsonify(ok=True, environment="sandbox", opening_hours=hours)
+        except urllib.error.HTTPError as exc:
+            reference = exc.headers.get("x-request-id") or exc.headers.get("x-amzn-requestid") or exc.headers.get("x-correlation-id")
+            message = None
+            if stage == "opening_hours":
+                try:
+                    error = json.loads(exc.read(4096))
+                    if isinstance(error, dict):
+                        message = next((error[k] for k in ("detail", "message", "error_description", "error", "title")
+                                        if isinstance(error.get(k), str)), None)
+                        if message:
+                            message = message.replace(token, "[masqué]")[:350]
+                except (ValueError, OSError):
+                    pass
+            return jsonify(ok=False, stage=stage, provider_http_status=exc.code,
+                           provider_message=message, provider_request_id=reference), 502
         except Exception as exc:
             return jsonify(ok=False, stage=stage, provider_http_status=getattr(exc, "code", None)), 502
 
