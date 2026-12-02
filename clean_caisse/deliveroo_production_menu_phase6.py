@@ -350,6 +350,65 @@ class MenuTransport:
         return job
 
 
+
+def trial_schedule(before):
+    days = {'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'}
+    if not isinstance(before, dict) or set(before) != days:
+        raise ValueError('Planning incomplet.')
+    trial = copy.deepcopy(before)
+    for day, key, old, new in (
+        ('friday', 'local_end_time', '14:30', '13:30'),
+        ('saturday', 'local_start_time', '19:30', '18:45'),
+    ):
+        periods = trial[day]
+        if len(periods) != 1 or periods[0].get(key) != old:
+            raise ValueError('Les horaires ont changé depuis le diagnostic.')
+        periods[0][key] = new
+    return trial
+
+
+def run_hours_trial(conn, client, token, url):
+    def read():
+        return client.send(url, 'GET', token=token)['opening_hours']
+
+    def write(hours):
+        client.send(url, 'POST', data=json.dumps({'opening_hours': hours}).encode(),
+                    token=token, json_response=False)
+
+    conn.execute('CREATE TABLE IF NOT EXISTS deliveroo_hours_trial (id integer PRIMARY KEY, original jsonb NOT NULL)')
+    row = conn.execute('SELECT original FROM deliveroo_hours_trial WHERE id=1').fetchone()
+    before = row['original'] if row else read()
+    trial = trial_schedule(before)
+    confirmed = False
+    refusal = None
+    if not row:
+        conn.execute('INSERT INTO deliveroo_hours_trial VALUES (1, %s::jsonb)', (json.dumps(before),))
+        conn.commit()
+        try:
+            write(trial)
+            confirmed = read() == trial
+        except Exception as exc:
+            refusal = getattr(exc, 'status', None)
+    # A previous interrupted request enters here without issuing another trial.
+    try:
+        current = read()
+    except Exception:
+        current = None
+    if current is None or current == trial:
+        write(before)
+        current = read()
+    if current != before:
+        return {'ok': False, 'message': 'Restauration non confirmée. Vérifiez le planning Deliveroo. La sauvegarde est conservée.'}
+    conn.execute('DELETE FROM deliveroo_hours_trial WHERE id=1')
+    conn.commit()
+    if row:
+        message = 'Planning initial vérifié après récupération.'
+    elif confirmed:
+        message = 'Modification confirmée. Planning initial restauré et relu.'
+    else:
+        message = 'Modification non confirmée. Planning initial relu et vérifié.'
+    return {'ok': confirmed or bool(row), 'message': message, 'provider_http_status': refusal}
+
 def ensure_table(conn):
     conn.execute('''CREATE TABLE IF NOT EXISTS deliveroo_production_menu_attempts(
         digest TEXT PRIMARY KEY, brand_id TEXT NOT NULL, site_id TEXT NOT NULL,
@@ -400,6 +459,40 @@ def register_deliveroo_production_menu_phase6(app, db):
             return jsonify(ok=False,stage=exc.stage,http_status=exc.status,upload_performed=False),502
         except Exception:
             return jsonify(ok=False,error='Diagnostic indisponible. Aucun envoi effectué.',upload_performed=False),503
+
+
+    @app.post('/api/deliveroo/production-site-hours/trial')
+    def production_hours_trial():
+        from .security_pin_phase44 import COOKIE_NAME
+        from flask import session
+        if (request.headers.get('Origin') != 'https://caisse.bechefaa.fr'
+                or not request.is_json or session.get('caisse_auth') is not True):
+            return jsonify(ok=False, message='Session administrateur requise.'), 403
+        try:
+            dest = target()
+            if (dest['brand_id'], dest['site_id']) != ('bechefaa-fr', 'bechefaa-fontenay-01'):
+                return jsonify(ok=False, message='Établissement inattendu.'), 409
+            with db() as conn:
+                admin = conn.execute("""SELECT 1 FROM caisse_security_sessions s
+                    JOIN caisse_security_users u ON u.user_key=s.user_key
+                    WHERE s.token=%s AND s.user_key='ADMIN' AND u.pin_hash <> ''
+                    AND s.expires_at > EXTRACT(EPOCH FROM NOW()) * 1000""",
+                    (request.cookies.get(COOKIE_NAME, ''),)).fetchone()
+                if not admin:
+                    return jsonify(ok=False, message='Ouvrez une session Administrateur dans la zone sécurité.'), 403
+                key = 'deliveroo-hours-trial:bechefaa-fontenay-01'
+                if not conn.execute('SELECT pg_try_advisory_lock(hashtext(%s)) AS locked', (key,)).fetchone()['locked']:
+                    return jsonify(ok=False, message='Un test est déjà en cours.'), 409
+                try:
+                    client = app.config['BECHEFAA_DELIVEROO_MENU_TRANSPORT']
+                    url = API_HOST + '/site/v1/brands/bechefaa-fr/sites/bechefaa-fontenay-01/opening_hours'
+                    result = run_hours_trial(conn, client, client.token(), url)
+                    return jsonify(result)
+                finally:
+                    conn.rollback()
+                    conn.execute('SELECT pg_advisory_unlock(hashtext(%s))', (key,))
+        except Exception:
+            return jsonify(ok=False, message='Test interrompu. Vérifiez les horaires. Toute sauvegarde en attente sera traitée avant un nouvel essai.'), 502
 
     @app.get('/api/deliveroo/production-site-hours')
     def production_site_hours():
@@ -583,11 +676,23 @@ def register_deliveroo_production_menu_phase6(app, db):
 PAGE = '''<!doctype html><html lang="fr"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Menu Deliveroo production</title>
 <style>body{font:16px Arial;background:#f4f7fb;color:#14213d;margin:0}main{max-width:900px;margin:30px auto;padding:24px;background:white;border-radius:16px}button,input{padding:12px;font:inherit;margin:8px 0;max-width:100%;box-sizing:border-box}input{width:100%}button{cursor:pointer}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#edf3fa;padding:16px}#publish{background:#a1271c;color:white}button:disabled{opacity:.5;cursor:not-allowed}</style>
 <main><h1>Menu Deliveroo — Production</h1><p>Vérifiez la cible, les prix, les options, les formules, les photos et les horaires avant publication. Ce menu remplacera celui des établissements ciblés. La connexion des commandes reste une étape distincte dans le Partner Hub.</p>
+<section><h2>Horaires Deliveroo</h2><p>Essai ponctuel en production. Dernière commande vendredi à 13 h 30 et reprise samedi à 18 h 45, puis restauration immédiate du planning initial.</p><button id="hoursTrial" type="button">Tester les horaires et les restaurer</button><p id="hoursResult" role="status"></p></section>
 <button id="load">1. Préparer l’aperçu sans envoyer</button><pre id="summary">Aucun aperçu chargé.</pre><a id="document" hidden>Télécharger le menu à vérifier</a>
 <label for="confirm">Pour publier, recopiez exactement la phrase affichée dans l’aperçu :</label><input id="confirm" autocomplete="off"><button id="publish" disabled>2. Publier ce menu en production</button>
 <label style="display:block"><input id="retry" type="checkbox" style="width:auto"> Autoriser une reprise unique si la tentative précédente a été refusée avant l’envoi du menu (403 à la création de l’URL).</label>
 <button id="resume" disabled>4. Reprendre uniquement le job après refus 400</button><br><button id="status">3. Lire le statut de la dernière tentative</button><pre id="result" role="status">Aucun envoi effectué depuis cet écran.</pre></main>
 <script>let preview=null,blobUrl=null;const el=id=>document.getElementById(id);const show=x=>el('result').textContent=JSON.stringify(x,null,2);
+el('hoursTrial').onclick=async()=>{
+  el('hoursTrial').disabled=true;
+  el('hoursResult').textContent='Test et vérification de la restauration en cours…';
+  try {
+    const response=await fetch('/api/deliveroo/production-site-hours/trial',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
+    const result=await response.json();
+    el('hoursResult').textContent=result.message+(result.provider_http_status?' (HTTP '+result.provider_http_status+')':'');
+  } catch {
+    el('hoursResult').textContent='Réponse interrompue. Vérifiez le planning avant toute autre action.';
+  }
+};
 el('load').onclick=async()=>{el('resume').disabled=true;el('publish').disabled=true;el('confirm').value='';preview=null;try{let r=await fetch('/api/deliveroo/production-menu-preview',{cache:'no-store'}),d=await r.json();if(!r.ok||!d.ok){show(d);return}preview=d;let {document,...summary}=d;el('summary').textContent=JSON.stringify(summary,null,2);if(blobUrl)URL.revokeObjectURL(blobUrl);blobUrl=URL.createObjectURL(new Blob([JSON.stringify(document,null,2)],{type:'application/json'}));el('document').href=blobUrl;el('document').download='bechefaa-menu-production.json';el('document').textContent='Télécharger le menu à vérifier';el('document').hidden=false;}catch(e){show({error:'Aperçu indisponible.'})}};
 el('confirm').oninput=()=>{el('publish').disabled=el('resume').disabled=!preview||el('confirm').value!==preview.confirmation};
 el('publish').onclick=async()=>{if(!preview||el('confirm').value!==preview.confirmation)return;el('resume').disabled=true;el('publish').disabled=true;el('load').disabled=true;try{let r=await fetch('/api/deliveroo/production-menu-publish',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({digest:preview.digest,confirmation:el('confirm').value,retry_denied_s3:el('retry').checked})});show(await r.json())}catch(e){show({error:'Réponse interrompue. Consultez le statut ; ne renvoyez pas.'})}finally{preview=null;el('confirm').value='';el('retry').checked=false;el('load').disabled=false}};
