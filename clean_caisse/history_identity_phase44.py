@@ -209,6 +209,7 @@ function historyIdentity(o){
         html = html.replace("</body>", addon + "</body>")
 
         response.set_data(html)
+        response.headers['Cache-Control'] = 'no-store'
         response.content_length = len(response.get_data())
         return response
 
