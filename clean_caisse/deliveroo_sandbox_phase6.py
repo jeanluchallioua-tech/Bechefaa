@@ -1110,14 +1110,16 @@ table('Tickets Deliveroo',data.tickets||[],[['Numéro','num'],['Identifiant POS'
                 try:
                     error = json.loads(exc.read(4096))
                     if isinstance(error, dict):
-                        message = next((error[k] for k in ("detail", "message", "error_description", "error", "title")
+                        if isinstance(error.get("error"), dict):
+                            error = error["error"]
+                        message = next((error[k] for k in ("detail", "message", "error_description", "error", "title", "code")
                                         if isinstance(error.get(k), str)), None)
                         if message:
                             message = message.replace(token, "[masqué]")[:350]
                 except (ValueError, OSError):
                     pass
             return jsonify(ok=False, stage=stage, provider_http_status=exc.code,
-                           provider_message=message, provider_request_id=reference), 502
+                           provider_message=message, provider_request_id=reference, diagnostic_version=2), 502
         except Exception as exc:
             return jsonify(ok=False, stage=stage, provider_http_status=getattr(exc, "code", None)), 502
 
