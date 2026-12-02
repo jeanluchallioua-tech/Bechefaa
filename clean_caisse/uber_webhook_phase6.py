@@ -4,7 +4,7 @@ import hmac
 import json
 import os
 
-from flask import Response, jsonify, request
+from flask import Response, jsonify, request, session
 
 
 def register_uber_webhook_phase6(app, db):
@@ -52,6 +52,45 @@ def register_uber_webhook_phase6(app, db):
             app.logger.error('Uber webhook inbox persistence failed')
             return jsonify(ok=False, error='storage_unavailable'), 503
         return Response('', status=200)
+
+    @app.get('/api/uber/production-access')
+    def uber_production_access():
+        if request.host != 'caisse.bechefaa.fr' or session.get('caisse_auth') is not True:
+            return jsonify(ok=False, error='Session caisse requise.'), 403
+
+        from .uber_sandbox_link import CLIENT_ID, UberFailure, call_uber
+
+        secret = os.environ.get('BECHEFAA_UBER_CLIENT_SECRET', '')
+        if not secret:
+            return jsonify(ok=False, error='Configuration OAuth Uber absente.'), 503
+
+        store_id = '681cddd8-4957-4d48-996c-e84fc3dd6500'
+        checks = {}
+        for scope in ('eats.store', 'eats.store.orders.read', 'eats.order'):
+            try:
+                auth = call_uber('https://auth.uber.com/oauth/v2/token', 'POST', form={
+                    'grant_type': 'client_credentials',
+                    'client_id': os.environ.get('BECHEFAA_UBER_CLIENT_ID') or CLIENT_ID,
+                    'client_secret': secret,
+                    'scope': scope,
+                })
+                token = auth.get('access_token')
+                if not isinstance(token, str) or not token:
+                    raise UberFailure('Jeton Uber absent de la réponse.')
+                checks[scope] = {'oauth': True}
+            except UberFailure as exc:
+                checks[scope] = {'oauth': False, 'error': str(exc)}
+                continue
+            if scope == 'eats.store':
+                try:
+                    store = call_uber('https://api.uber.com/v1/eats/stores/' + store_id, token=token)
+                    checks[scope]['store_access'] = (store.get('store_id') or store.get('id')) == store_id
+                except UberFailure as exc:
+                    checks[scope].update(store_access=False, error=str(exc))
+
+        response = jsonify(store_id=store_id, checks=checks, order_details_verified=False)
+        response.headers['Cache-Control'] = 'no-store'
+        return response
 
     @app.get('/api/uber/status-phase6')
     def uber_status_phase6():
