@@ -7,6 +7,7 @@
 
 Aucune fermeture n'est activée automatiquement lors d'un import Hebcal.
 """
+import hashlib
 import json
 import urllib.parse
 import urllib.request
@@ -14,6 +15,7 @@ import unicodedata
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
+import click
 from flask import Response, current_app, jsonify, request, session
 
 from .deliveroo_weekly_hours import weekly_opening_hours
@@ -591,15 +593,7 @@ def register_religious_calendar_phase6(app, db):
         if week:
             try:
                 monday = date.fromisoformat(week)
-                config = _site_hours_config()
-                if not config:
-                    raise ValueError("Horaires habituels indisponibles.")
-                periods = _operational_periods(events, strict=True, reference_date=monday - timedelta(days=7))
-                week_end = monday + timedelta(days=7)
-                if not any(monday <= date.fromisoformat(p["entry_at"][:10]) < week_end for p in periods):
-                    raise ValueError("Calendrier incomplet pour cette semaine.")
-                relevant_periods = [p for p in periods if date.fromisoformat(p["entry_at"][:10]) < week_end]
-                hours = weekly_opening_hours(monday, config["days"], relevant_periods, closures)
+                hours = deliveroo_week_hours(monday, events, closures)
             except (TypeError, KeyError, ValueError) as exc:
                 return jsonify(ok=False, error=str(exc)), 422
             if publishing:
@@ -626,9 +620,63 @@ def register_religious_calendar_phase6(app, db):
             } for x in closures],
         })
 
-    def publish_deliveroo_hours(monday, hours):
-        from .deliveroo_production_menu_phase6 import API_HOST, ProviderFailure, target
+    def deliveroo_week_hours(monday, events, closures):
+        config = _site_hours_config()
+        if not config:
+            raise ValueError("Horaires habituels indisponibles.")
+        periods = _operational_periods(events, strict=True, reference_date=monday - timedelta(days=7))
+        week_end = monday + timedelta(days=7)
+        if not any(monday <= date.fromisoformat(p["entry_at"][:10]) < week_end for p in periods):
+            raise ValueError("Calendrier incomplet pour cette semaine.")
+        relevant_periods = [p for p in periods if date.fromisoformat(p["entry_at"][:10]) < week_end]
+        return weekly_opening_hours(monday, config["days"], relevant_periods, closures)
+
+    def deliveroo_admin(conn):
         from .security_pin_phase44 import COOKIE_NAME
+
+        if session.get("caisse_auth") is not True:
+            return False
+        return bool(conn.execute("""SELECT 1 FROM caisse_security_sessions s
+            JOIN caisse_security_users u ON u.user_key=s.user_key
+            WHERE s.token=%s AND s.user_key='ADMIN' AND u.pin_hash <> ''
+            AND s.expires_at > EXTRACT(EPOCH FROM NOW()) * 1000""",
+            (request.cookies.get(COOKIE_NAME, ""),)).fetchone())
+
+    def sync_current_deliveroo_week():
+        today = datetime.now(TZ).date()
+        monday = today - timedelta(days=today.weekday())
+        start = datetime.combine(monday - timedelta(days=7), datetime.min.time(), TZ)
+        end = datetime.combine(monday + timedelta(days=17), datetime.min.time(), TZ)
+        with db() as conn:
+            events = conn.execute("""SELECT event_key,hebrew_year,title,hebrew_title,category,subcat,starts_at
+                FROM caisse_hebrew_calendar_events WHERE starts_at >= %s AND starts_at < %s
+                ORDER BY starts_at, title""", (start, end)).fetchall()
+            closures = conn.execute("""SELECT starts_at,ends_at,active,deliveroo_enabled
+                FROM caisse_exceptional_closures
+                WHERE active AND deliveroo_enabled AND starts_at < %s AND ends_at > %s""",
+                (end, start)).fetchall()
+        hours = deliveroo_week_hours(monday, events, [
+            {**dict(row), "starts_at": row["starts_at"].isoformat(), "ends_at": row["ends_at"].isoformat()}
+            for row in closures
+        ])
+        response = app.make_response(publish_deliveroo_hours(monday, hours, automatic=True))
+        return response.get_json()
+
+    @app.cli.command("sync-deliveroo-hours")
+    def sync_deliveroo_hours_command():
+        if "BECHEFAA_DELIVEROO_MENU_TRANSPORT" not in app.config:
+            return
+        try:
+            result = sync_current_deliveroo_week()
+        except Exception as exc:
+            raise click.ClickException("Calcul des horaires Deliveroo indisponible.") from exc
+        if not result.get("ok"):
+            raise click.ClickException(json.dumps(result, ensure_ascii=False))
+        if not result.get("already_synced"):
+            click.echo("Horaires Deliveroo enregistrés et relus.")
+
+    def publish_deliveroo_hours(monday, hours, *, automatic=False):
+        from .deliveroo_production_menu_phase6 import API_HOST, ProviderFailure, target
 
         today = datetime.now(TZ).date()
         if monday != today - timedelta(days=today.weekday()):
@@ -641,12 +689,7 @@ def register_religious_calendar_phase6(app, db):
             client = current_app.config["BECHEFAA_DELIVEROO_MENU_TRANSPORT"]
             url = API_HOST + "/site/v1/brands/bechefaa-fr/sites/bechefaa-fontenay-01/opening_hours"
             with db() as conn, conn.transaction():
-                admin = conn.execute("""SELECT 1 FROM caisse_security_sessions s
-                    JOIN caisse_security_users u ON u.user_key=s.user_key
-                    WHERE s.token=%s AND s.user_key='ADMIN' AND u.pin_hash <> ''
-                    AND s.expires_at > EXTRACT(EPOCH FROM NOW()) * 1000""",
-                    (request.cookies.get(COOKIE_NAME, ""),)).fetchone()
-                if not admin:
+                if not automatic and not deliveroo_admin(conn):
                     return jsonify(ok=False, error="Ouvrez une session Administrateur dans la zone sécurité."), 403
                 key = "deliveroo-hours-trial:bechefaa-fontenay-01"
                 locked = conn.execute("SELECT pg_try_advisory_xact_lock(hashtext(%s)) AS locked",
@@ -656,6 +699,14 @@ def register_religious_calendar_phase6(app, db):
                 trial_table = conn.execute("SELECT to_regclass('deliveroo_hours_trial') AS name").fetchone()["name"]
                 if trial_table and conn.execute("SELECT 1 FROM deliveroo_hours_trial WHERE id=1").fetchone():
                     return jsonify(ok=False, error="Une restauration de test est en attente."), 409
+                stage = "suivi"
+                fingerprint = hashlib.sha256(json.dumps(hours, sort_keys=True).encode()).hexdigest()
+                conn.execute("""CREATE TABLE IF NOT EXISTS deliveroo_weekly_hours_sync (
+                    id integer PRIMARY KEY, week_start date NOT NULL, fingerprint text NOT NULL
+                )""")
+                if automatic and conn.execute("""SELECT 1 FROM deliveroo_weekly_hours_sync
+                    WHERE id=1 AND week_start=%s AND fingerprint=%s""", (monday, fingerprint)).fetchone():
+                    return jsonify(ok=True, already_synced=True)
                 stage = "lecture_initiale"
                 token = client.token()
                 previous = client.send(url, "GET", token=token)["opening_hours"]
@@ -668,6 +719,9 @@ def register_religious_calendar_phase6(app, db):
                     if current != hours:
                         return jsonify(ok=False, error="Les horaires envoyés diffèrent de la relecture Deliveroo.",
                                        stage=stage, opening_hours=current), 502
+                conn.execute("""INSERT INTO deliveroo_weekly_hours_sync VALUES (1, %s, %s)
+                    ON CONFLICT (id) DO UPDATE SET week_start=EXCLUDED.week_start,
+                    fingerprint=EXCLUDED.fingerprint""", (monday, fingerprint))
                 return jsonify(ok=True, message="Horaires enregistrés et relus chez Deliveroo.", opening_hours=hours)
         except ProviderFailure as exc:
             return jsonify(ok=False, error="Action Deliveroo non confirmée.", stage=stage,
@@ -680,6 +734,11 @@ def register_religious_calendar_phase6(app, db):
         channel = request.args.get("channel", "site")
         if channel not in ("site", "deliveroo"):
             return jsonify(ok=False, error="Canal inconnu."), 400
+        sync_enabled = "BECHEFAA_DELIVEROO_MENU_TRANSPORT" in app.config
+        if sync_enabled:
+            with db() as conn:
+                if request.headers.get("Origin") != "https://caisse.bechefaa.fr" or not deliveroo_admin(conn):
+                    return jsonify(ok=False, error="Ouvrez une session Administrateur dans la zone sécurité."), 403
         storage_key = ("deliveroo:" if channel == "deliveroo" else "") + event_key
         body = request.get_json(silent=True) or {}
         if not isinstance(body, dict):
@@ -730,6 +789,12 @@ def register_religious_calendar_phase6(app, db):
                         SET hours_json=EXCLUDED.hours_json,updated_at=NOW()""", (storage_key, json.dumps(hours)))
                 else:
                     conn.execute("DELETE FROM caisse_religious_hours_overrides WHERE event_key=%s", (storage_key,))
+        if sync_enabled:
+            try:
+                sync_result = sync_current_deliveroo_week()
+            except Exception:
+                sync_result = {"ok": False}
+            return jsonify(ok=True, deliveroo_sync=sync_result)
         return jsonify(ok=True)
 
     @app.post("/api/admin/religious-calendar/import")
@@ -790,7 +855,7 @@ def register_religious_calendar_phase6(app, db):
 <div class="box"><h1>Calendrier hébraïque</h1><p class="muted">Paris • diaspora • import Hebcal. L'import ne ferme jamais automatiquement le restaurant.</p>
 <label>Année hébraïque <input id="year" type="number" value="5787"></label>
 <button onclick="imp()">Importer / actualiser Hebcal</button> <button onclick="load()">Afficher</button><div id="msg"></div></div>
-<div class="box"><h2>Aperçu des horaires Deliveroo</h2><form id="deliverooPreview"><label>Lundi de la semaine <input id="deliverooWeek" type="date" required></label> <button type="submit">Calculer les horaires</button></form><button id="deliverooPublish" type="button" disabled>Publier les horaires hebdomadaires sur Deliveroo</button><p id="deliverooPublishResult" role="status"></p><pre id="deliverooPreviewResult" role="status"></pre></div>
+<div class="box"><h2>Aperçu des horaires Deliveroo</h2><form id="deliverooPreview"><label>Lundi de la semaine <input id="deliverooWeek" type="date" required></label> <button type="submit">Calculer les horaires</button></form><button id="deliverooPublish" type="button" disabled>Publier les horaires hebdomadaires sur Deliveroo</button><p id="deliverooPublishResult" role="status"></p><p id="deliverooAutoResult" role="status"></p><pre id="deliverooPreviewResult" role="status"></pre></div>
 <div class="box"><h2>Planning des fermetures</h2><p class="muted">Uniquement Chabbat et fêtes entraînant une fermeture. Les horaires personnalisés sont conservés après actualisation Hebcal et appliqués aux commandes du site. Deliveroo reprend ces horaires par défaut ; sa colonne permet un réglage indépendant. Ces réglages pilotent l’acceptation dans la caisse, pas les horaires publiés chez Deliveroo. Les règles Uber restent inchangées.</p><div class="planning-head"><div>Chabbat / fêtes</div><div>Fermeture BÉCHÉFAA</div><div>Reprise des commandes</div><div>Horaires personnalisés — Site</div><div>Deliveroo</div></div><div id="periods"></div></div>
 <div class="box"><h2>Fermetures validées</h2><div id="closures"></div></div>
 </div><script>
@@ -844,7 +909,7 @@ async function saveHours(button,reset){
   const box=button.closest('.hours-editor'),status=box.querySelector('.hours-status'),buttons=box.querySelectorAll('button');
   const body=reset?{}:Object.fromEntries([...box.querySelectorAll('input')].map(i=>[i.name,i.value]));
   buttons.forEach(b=>b.disabled=true);status.textContent='Enregistrement…';
-  try{const r=await fetch('/api/admin/religious-calendar/hours/'+encodeURIComponent(box.dataset.event)+'?channel='+encodeURIComponent(box.dataset.channel),{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}),d=await r.json();if(!r.ok||!d.ok)throw Error(d.error||'Enregistrement impossible');await load();}catch(e){status.textContent=e.message;}finally{buttons.forEach(b=>b.disabled=false);}
+  try{const r=await fetch('/api/admin/religious-calendar/hours/'+encodeURIComponent(box.dataset.event)+'?channel='+encodeURIComponent(box.dataset.channel),{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}),d=await r.json();if(!r.ok||!d.ok)throw Error(d.error||'Enregistrement impossible');if(d.deliveroo_sync)$('deliverooAutoResult').textContent=d.deliveroo_sync.ok?'Planning de la semaine synchronisé avec Deliveroo.':'Horaires enregistrés dans la caisse. La synchronisation Deliveroo sera retentée.';await load();}catch(e){status.textContent=e.message;}finally{buttons.forEach(b=>b.disabled=false);}
 }
 async function load(){let y=$('year').value;let r=await fetch('/api/admin/religious-calendar?hebrew_year='+encodeURIComponent(y),{cache:'no-store'}),d=await r.json();$('periods').innerHTML=(d.periods||[]).map(x=>{let type=x.type==='shabbat'?'CHABBAT':'FÊTE';let typeClass=x.type==='shabbat'?'shabbat':'holiday';let close=(x.closure_time&&x.last_order)?('<div class="time-big">'+x.closure_time+'</div><div class="time-sub">Fermeture BÉCHÉFAA</div><div style="margin-top:14px"><div class="time-big" style="font-size:24px">'+x.last_order+'</div><div class="time-sub">Dernière commande</div></div>'):'Selon horaires enregistrés';let resume=(x.resume_date&&x.resume_time)?((x.restaurant_reopen_time?('<div class="time-big">'+x.restaurant_reopen_time+'</div><div class="time-sub">Réouverture restaurant</div><div style="margin-top:14px">'):'')+'<div class="time-big" style="font-size:24px">'+x.resume_time+'</div><div class="time-sub">Reprise des commandes</div>'+(x.restaurant_reopen_time?'</div>':'')+(x.service_end_time?('<div style="margin-top:14px"><b>Fin service :</b> '+x.service_end_time+'</div>'):'')):'À définir';return '<div class="planning-row"><div class="planning-cell"><span class="type-badge '+typeClass+'">'+type+'</span><div class="planning-title">'+x.name+'</div><div class="date-line"><b>Entrée :</b> '+x.entry_date+' à <b>'+x.entry_time+'</b></div><div class="date-line"><b>Sortie :</b> '+x.exit_date+' à <b>'+x.exit_time+'</b></div><span class="badge">Deliveroo : '+x.deliveroo_rule+'</span></div><div class="planning-cell">'+close+'</div><div class="planning-cell">'+resume+'</div>'+hoursEditor(x)+hoursEditor(x,'deliveroo')+'</div>'}).join('')||'Aucune période à afficher.';$('closures').innerHTML=(d.closures||[]).map(x=>'<div class="row"><b>'+x.name+'</b><br>'+x.starts_at+' → '+x.ends_at+'<br><span class="muted">Site '+x.site_enabled+' • Deliveroo '+x.deliveroo_enabled+' • actif '+x.active+'</span></div>').join('')||'Aucune fermeture validée.'}
 async function imp(){$('msg').textContent='Import…';let r=await fetch('/api/admin/religious-calendar/import',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({hebrew_year:Number($('year').value)})}),d=await r.json();$('msg').textContent=d.ok?('Importé : '+d.events_imported+' événements'):'Erreur : '+d.error;if(d.ok)load()}load();
