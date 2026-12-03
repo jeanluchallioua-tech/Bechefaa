@@ -542,6 +542,11 @@ def register_deliveroo_production_menu_phase6(app, db):
                         data = client.send(url, 'GET', token=token)
                         fields = data if isinstance(data, dict) else {}
                         unavailable, hidden = fields.get('unavailable_ids'), fields.get('hidden_ids')
+                        # Deliveroo serializes an empty list as null on this endpoint.
+                        if 'unavailable_ids' in fields and unavailable is None:
+                            unavailable = []
+                        if 'hidden_ids' in fields and hidden is None:
+                            hidden = []
                         if not isinstance(unavailable, list) or not isinstance(hidden, list):
                             shape = ', '.join(
                                 key + '=' + type(value).__name__ for key, value in list(data.items())[:12]
