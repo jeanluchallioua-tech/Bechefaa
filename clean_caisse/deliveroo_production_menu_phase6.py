@@ -481,7 +481,12 @@ def fetch_live_menu(client, dest):
     if (parsed.scheme != 'https' or parsed.netloc != 'partner-menu-uploads-dp-production.s3.eu-west-1.amazonaws.com'
             or not parsed.path.startswith('/LiveMenu/')
             or not parsed.path.endswith(f'/menus/{menu_id}/liveUpload.json')):
-        raise MenuComparisonError('Adresse de lecture du menu Deliveroo inattendue.')
+        host = parsed.hostname or ''
+        host = host if re.fullmatch(r'[a-z0-9.-]{1,120}', host) else 'inconnu'
+        parts = parsed.path.strip('/').split('/')
+        allowed_labels = {'LiveMenu', 'Menu', 'menus', 'brands', 'liveUpload.json', 'menu.json', 'upload.json'}
+        shape = '/'.join(part if part in allowed_labels else '{segment}' for part in parts[:10])
+        raise MenuComparisonError(f'Adresse Deliveroo inattendue : {host} / {shape}.')
     limit = 16 * 1024 * 1024
     try:
         with urllib.request.build_opener(NoRedirect()).open(url, timeout=15) as response:
