@@ -478,7 +478,10 @@ def fetch_live_menu(client, dest):
     if not isinstance(url, str):
         raise MenuComparisonError('Deliveroo n’a pas fourni le lien du menu publié.')
     parsed = urllib.parse.urlsplit(url)
-    if (parsed.scheme != 'https' or parsed.netloc != 'partner-menu-uploads-dp-production.s3.eu-west-1.amazonaws.com'
+    if (parsed.scheme != 'https' or parsed.netloc not in {
+                'partner-menu-uploads-dp-production.s3.eu-west-1.amazonaws.com',
+                'partner-menu-uploads-production.s3.eu-west-1.amazonaws.com',
+            }
             or not parsed.path.startswith('/LiveMenu/')
             or not parsed.path.endswith(f'/menus/{menu_id}/liveUpload.json')):
         host = parsed.hostname or ''
