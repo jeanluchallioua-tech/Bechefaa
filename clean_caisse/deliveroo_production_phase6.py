@@ -6,6 +6,7 @@ not enabled until the restaurant's opening/calendar policy is specified.
 import hashlib
 import hmac
 import json
+import re
 import os
 import time
 import urllib.parse
@@ -242,7 +243,28 @@ def register_deliveroo_production_phase6(app, db):
                         order = validate_order_context(payload)
                         reason, invalid = check_order_plus(order, mapping)
                         diagnostic.update(current_catalog_issue=reason, invalid_item_paths=invalid)
-                    except (ValueError, KeyError, TypeError):
+                        mismatches = []
+                        for path in invalid[:12]:
+                            fields = re.findall(r'(items|modifiers)\[(\d+)\]', path)
+                            node = order
+                            parent = None
+                            for field, index in fields:
+                                parent = str(node.get('pos_item_id') or '').strip() or None
+                                node = (node.get(field) or [])[int(index)]
+                            if not isinstance(node, dict):
+                                continue
+                            plu = str(node.get('pos_item_id') or '').strip()
+                            expected = mapping.get(plu) or {}
+                            mismatches.append({
+                                'path': path,
+                                'plu': plu[:80],
+                                'received_name': str(node.get('name') or node.get('operational_name') or '')[:120],
+                                'catalog_name': expected.get('name'),
+                                'received_parent': parent,
+                                'catalog_parent': expected.get('parent'),
+                            })
+                        diagnostic['mismatches'] = mismatches
+                    except (ValueError, KeyError, TypeError, IndexError, AttributeError):
                         diagnostic['payload_validation_failed'] = True
                     details['diagnostic'] = diagnostic
                 else:
