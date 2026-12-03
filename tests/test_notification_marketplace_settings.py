@@ -87,13 +87,14 @@ class MarketplaceSettingsTests(unittest.TestCase):
     def test_admin_contains_four_sections_and_shared_sound_policy(self):
         response=self.client.get('/administration/notifications')
         self.assertEqual(response.status_code,200)
-        for label in ('Caisse','Cuisine','Deliveroo','Uber Eats'):
+        for label in ('Site internet','Cuisine','Deliveroo','Uber Eats'):
             self.assertIn('<h2>'+label+'</h2>',response.text)
         for key in ('deliveroo','ubereats'):
             self.assertIn('id="'+key+'Enabled"',response.text)
             self.assertIn('id="'+key+'Volume"',response.text)
             self.assertIn("testTone('pos','"+key+"')",response.text)
-            self.assertIn("testTone('kitchen','"+key+"')",response.text)
+        self.assertIn("testTone('pos','site')",response.text)
+        self.assertIn("testTone('kitchen','kitchen')",response.text)
         self.assertIn('function notificationSoundPolicy(',response.text)
         self.db.assert_not_called()
 
