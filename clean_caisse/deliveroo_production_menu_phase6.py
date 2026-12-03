@@ -439,6 +439,20 @@ def menu_price_changes(local_document, live_document):
             items_by_id[item['id']] = item
         return menu.get('currency_code'), items_by_id
 
+    def overrides(info):
+        entries = info.get('overrides')
+        if entries is None:
+            return {}
+        if not isinstance(entries, list):
+            raise MenuComparisonError('Tarifs spécifiques du menu illisibles.')
+        result = {}
+        for entry in entries:
+            key = (entry['type'], entry['id'])
+            if key in result or type(entry.get('price')) is not int:
+                raise MenuComparisonError('Tarif spécifique ambigu ou illisible.')
+            result[key] = entry['price']
+        return result
+
     currency, local = items(local_document)
     live_currency, live = items(live_document)
     if not currency or currency != live_currency or not local or not live:
@@ -451,19 +465,22 @@ def menu_price_changes(local_document, live_document):
         left = (published or {}).get('price_info') or {}
         right = (planned or {}).get('price_info') or {}
         old, new = left.get('price'), right.get('price')
+        label = name.get('fr') or next(iter(name.values()), item_id) if isinstance(name, dict) else str(name)
+        if planned is not None and published is not None:
+            live_overrides, planned_overrides = overrides(left), overrides(right)
+            if live_overrides != planned_overrides:
+                changes.append(dict(item_id=item_id, name=label, published_cents=None,
+                                    planned_cents=None, status='override'))
         if published is None:
             status = 'added'
         elif planned is None:
             status = 'removed'
-        elif left.get('overrides') or right.get('overrides'):
-            status = 'override'
         elif type(old) is not int or type(new) is not int:
             status = 'unverified'
         elif old != new:
             status = 'changed'
         else:
             continue
-        label = name.get('fr') or next(iter(name.values()), item_id) if isinstance(name, dict) else str(name)
         changes.append(dict(item_id=item_id, name=label, published_cents=old,
                             planned_cents=new, status=status))
     return currency, changes
@@ -1014,9 +1031,9 @@ el('comparePrices').onclick=async()=>{
     const response=await fetch('/api/deliveroo/production-menu-prices',{cache:'no-store'});
     const data=await response.json();
     if(!response.ok||!data.ok)throw Error(data.error||'Comparaison indisponible.');
-    const labels={added:'Ajout au menu',removed:'Retrait du menu',override:'Tarif spécifique à vérifier',unverified:'Prix à vérifier'};
+    const labels={added:'Ajout au menu',removed:'Retrait du menu',override:'Écart de tarif spécifique à vérifier',unverified:'Prix à vérifier'};
     const format=new Intl.NumberFormat('fr-FR',{style:'currency',currency:data.currency});
-    status.textContent=data.changes.length?data.changes.length+' ligne(s) à vérifier.':'Les prix de base correspondent au menu publié.';
+    status.textContent=data.changes.length?data.changes.length+' ligne(s) à vérifier.':'Les prix de base et les tarifs de formule correspondent au menu publié.';
     for(const row of data.changes){
       const line=document.createElement('li');
       const amounts=row.status==='changed'?format.format(row.published_cents/100)+' → '+format.format(row.planned_cents/100):labels[row.status];
