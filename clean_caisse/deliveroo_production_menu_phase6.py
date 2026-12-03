@@ -8,7 +8,7 @@ from decimal import Decimal, ROUND_HALF_UP
 import urllib.error
 import urllib.parse
 import urllib.request
-from flask import Response, jsonify, request
+from flask import Response, jsonify, request, session
 from .deliveroo_menu_builder_phase6 import build_deliveroo_menu_preview
 from .deliveroo_production_phase6 import API_HOST, AUTH_HOST, PRODUCTION_APP, NoRedirect
 
@@ -419,6 +419,73 @@ def read_stock_lists(data):
     return values
 
 
+def menu_price_changes(local_document, live_document):
+    """Compare base prices by Deliveroo item ID, excluding modifier choices."""
+    def items(document):
+        menu = document.get('menu', document)
+        rows = menu['items']
+        if not isinstance(rows, list) or not rows:
+            raise ValueError('Menu Deliveroo vide ou incomplet.')
+        items_by_id = {}
+        for item in rows:
+            if item.get('type') not in ('ITEM', 'BUNDLE'):
+                continue
+            if item['id'] in items_by_id:
+                raise ValueError('Référence produit en double.')
+            items_by_id[item['id']] = item
+        return menu.get('currency_code'), items_by_id
+
+    currency, local = items(local_document)
+    live_currency, live = items(live_document)
+    if not currency or currency != live_currency or not local or not live:
+        raise ValueError('Les deux menus ne sont pas comparables.')
+    changes = []
+    for item_id in sorted(local.keys() | live.keys()):
+        planned = local.get(item_id)
+        published = live.get(item_id)
+        name = (planned or published).get('name') or {}
+        left = (published or {}).get('price_info') or {}
+        right = (planned or {}).get('price_info') or {}
+        old, new = left.get('price'), right.get('price')
+        if published is None:
+            status = 'added'
+        elif planned is None:
+            status = 'removed'
+        elif left.get('overrides') or right.get('overrides'):
+            status = 'override'
+        elif type(old) is not int or type(new) is not int:
+            status = 'unverified'
+        elif old != new:
+            status = 'changed'
+        else:
+            continue
+        label = name.get('fr') or next(iter(name.values()), item_id) if isinstance(name, dict) else str(name)
+        changes.append(dict(item_id=item_id, name=label, published_cents=old,
+                            planned_cents=new, status=status))
+    return currency, changes
+
+
+def fetch_live_menu(client, dest):
+    brand = urllib.parse.quote(dest['brand_id'], safe='')
+    menu_id = urllib.parse.quote(dest['menu_id'], safe='')
+    endpoint = API_HOST + f'/menu/v3/brands/{brand}/menus/{menu_id}'
+    metadata = client.send(endpoint, 'GET', token=client.token(), stage='live_menu')
+    url = metadata.get('s3_url')
+    if not isinstance(url, str):
+        raise ValueError('Deliveroo n’a pas fourni le lien du menu publié.')
+    parsed = urllib.parse.urlsplit(url)
+    if (parsed.scheme != 'https' or parsed.netloc != 'partner-menu-uploads-dp-production.s3.eu-west-1.amazonaws.com'
+            or not parsed.path.startswith('/LiveMenu/')
+            or not parsed.path.endswith(f'/menus/{menu_id}/liveUpload.json')):
+        raise ValueError('Adresse de lecture du menu Deliveroo inattendue.')
+    limit = 16 * 1024 * 1024
+    with urllib.request.build_opener(NoRedirect()).open(url, timeout=15) as response:
+        payload = response.read(limit + 1)
+    if len(payload) > limit:
+        raise ValueError('Le menu Deliveroo dépasse la taille de lecture autorisée.')
+    return json.loads(payload)
+
+
 def ensure_table(conn):
     conn.execute('''CREATE TABLE IF NOT EXISTS deliveroo_production_menu_attempts(
         digest TEXT PRIMARY KEY, brand_id TEXT NOT NULL, site_id TEXT NOT NULL,
@@ -444,6 +511,24 @@ def register_deliveroo_production_menu_phase6(app, db):
         try: return jsonify(prepare())
         except ValueError as exc: return jsonify(ok=False, error=str(exc), upload_performed=False), 409
         except Exception: return jsonify(ok=False, error='Aperçu production indisponible.', upload_performed=False), 503
+
+    @app.get('/api/deliveroo/production-menu-prices')
+    def production_menu_prices():
+        if session.get('caisse_auth') is not True:
+            return jsonify(ok=False, error='Session caisse requise.'), 403
+        try:
+            prepared = prepare()
+            client = app.config['BECHEFAA_DELIVEROO_MENU_TRANSPORT']
+            published = fetch_live_menu(client, prepared['target'])
+            currency, changes = menu_price_changes(prepared['document'], published)
+            result = jsonify(ok=True, currency=currency, changes=changes, read_only=True)
+            result.headers['Cache-Control'] = 'no-store'
+            return result
+        except ProviderFailure as exc:
+            return jsonify(ok=False, error='Lecture du menu publié refusée par Deliveroo.',
+                           provider_http_status=exc.status), 502
+        except Exception:
+            return jsonify(ok=False, error='Comparaison indisponible. Le menu publié n’a pas pu être vérifié.'), 502
 
     @app.get('/api/deliveroo/production-menu-access')
     def production_menu_access():
@@ -865,6 +950,7 @@ PAGE = '''<!doctype html><html lang="fr"><meta charset="utf-8"><meta name="viewp
 <main><h1>Menu Deliveroo — Production</h1><p>Vérifiez la cible, les prix, les options, les formules, les photos et les horaires avant publication. Ce menu remplacera celui des établissements ciblés. La connexion des commandes reste une étape distincte dans le Partner Hub.</p>
 <section><h2>Horaires Deliveroo</h2><p>Essai ponctuel en production. Dernière commande vendredi à 13 h 30 et reprise samedi à 18 h 45, puis restauration immédiate du planning initial.</p><button id="hoursTrial" type="button">Tester les horaires et les restaurer</button><p id="hoursResult" role="status"></p></section>
 <section><h2>Disponibilité Deliveroo</h2><button id="stockTrial" type="button">Tester Evian et le remettre en vente</button><p id="stockResult" role="status"></p></section>
+<section><h2>Prix du menu Deliveroo</h2><button id="comparePrices" type="button">Comparer les prix au menu publié</button><p id="priceStatus" role="status"></p><ul id="priceChanges"></ul></section>
 <button id="load">1. Préparer l’aperçu sans envoyer</button><pre id="summary">Aucun aperçu chargé.</pre><a id="document" hidden>Télécharger le menu à vérifier</a>
 <label for="confirm">Pour publier, recopiez exactement la phrase affichée dans l’aperçu :</label><input id="confirm" autocomplete="off"><button id="publish" disabled>2. Publier ce menu en production</button>
 <label style="display:block"><input id="retry" type="checkbox" style="width:auto"> Autoriser une reprise unique si la tentative précédente a été refusée avant l’envoi du menu (403 à la création de l’URL).</label>
@@ -894,6 +980,30 @@ el('stockTrial').onclick=async()=>{
     result.textContent=data.message+(data.provider_http_status?' (HTTP '+data.provider_http_status+')':'');
   } catch {
     result.textContent='Réponse interrompue. Vérifiez Evian chez Deliveroo.';
+  }
+};
+el('comparePrices').onclick=async()=>{
+  const button=el('comparePrices'),status=el('priceStatus'),list=el('priceChanges');
+  button.disabled=true;
+  list.replaceChildren();
+  status.textContent='Lecture du menu publié…';
+  try {
+    const response=await fetch('/api/deliveroo/production-menu-prices',{cache:'no-store'});
+    const data=await response.json();
+    if(!response.ok||!data.ok)throw Error(data.error||'Comparaison indisponible.');
+    const labels={added:'Ajout au menu',removed:'Retrait du menu',override:'Tarif spécifique à vérifier',unverified:'Prix à vérifier'};
+    const format=new Intl.NumberFormat('fr-FR',{style:'currency',currency:data.currency});
+    status.textContent=data.changes.length?data.changes.length+' ligne(s) à vérifier.':'Les prix de base correspondent au menu publié.';
+    for(const row of data.changes){
+      const line=document.createElement('li');
+      const amounts=row.status==='changed'?format.format(row.published_cents/100)+' → '+format.format(row.planned_cents/100):labels[row.status];
+      line.textContent=row.name+' ('+row.item_id+') · '+amounts;
+      list.append(line);
+    }
+  } catch(error) {
+    status.textContent=error.message;
+  } finally {
+    button.disabled=false;
   }
 };
 el('load').onclick=async()=>{el('resume').disabled=true;el('publish').disabled=true;el('confirm').value='';preview=null;try{let r=await fetch('/api/deliveroo/production-menu-preview',{cache:'no-store'}),d=await r.json();if(!r.ok||!d.ok){show(d);return}preview=d;let {document,...summary}=d;el('summary').textContent=JSON.stringify(summary,null,2);if(blobUrl)URL.revokeObjectURL(blobUrl);blobUrl=URL.createObjectURL(new Blob([JSON.stringify(document,null,2)],{type:'application/json'}));el('document').href=blobUrl;el('document').download='bechefaa-menu-production.json';el('document').textContent='Télécharger le menu à vérifier';el('document').hidden=false;}catch(e){show({error:'Aperçu indisponible.'})}};
