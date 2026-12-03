@@ -199,6 +199,7 @@ def register_deliveroo_production_phase6(app, db):
                       AND order_id IS NOT NULL AND order_id <> ''
                     ORDER BY received_at, sequence_guid""").fetchall()
                 orders = {}
+                accepted_payloads = {}
                 for row in rows:
                     order_id = row['order_id']
                     entry = orders.setdefault(order_id, {
@@ -208,6 +209,8 @@ def register_deliveroo_production_phase6(app, db):
                     })
                     entry['new_notification_received'] |= row['event'] == 'order.new'
                     status, _ = order_status_and_log(row['payload'])
+                    if status in ('accepted', 'confirmed'):
+                        accepted_payloads[order_id] = row['payload']
                     entry['events'].append({'event': row['event'], 'status': status,
                                             'received_at': row['received_at'].isoformat()})
 
@@ -219,7 +222,8 @@ def register_deliveroo_production_phase6(app, db):
                 for row in saved:
                     pos_ids[row['id']]['ticket'] = {'number': row['num'], 'status': row['status'],
                                                     'hidden_from_history': bool(row['cancellation_hidden'])}
-            for details in orders.values():
+            mapping = None
+            for order_id, details in orders.items():
                 ticket = details.get('ticket')
                 terminal = any(event['status'] in ('canceled', 'cancelled', 'rejected', 'declined')
                                for event in details['events'])
@@ -230,6 +234,17 @@ def register_deliveroo_production_phase6(app, db):
                     details['result'] = 'cancelled_or_rejected'
                 elif accepted:
                     details['result'] = 'accepted_without_ticket'
+                    payload = accepted_payloads[order_id]
+                    diagnostic = {'accepted_in_status_log': _accepted_in_status_log(payload)}
+                    try:
+                        if mapping is None:
+                            mapping = load_plu_map(db)
+                        order = validate_order_context(payload)
+                        reason, invalid = check_order_plus(order, mapping)
+                        diagnostic.update(current_catalog_issue=reason, invalid_item_paths=invalid)
+                    except (ValueError, KeyError, TypeError):
+                        diagnostic['payload_validation_failed'] = True
+                    details['diagnostic'] = diagnostic
                 else:
                     details['result'] = 'waiting_for_acceptance'
             response = jsonify(ok=True, read_only=True, timezone='Europe/Paris', orders=list(orders.values()))
