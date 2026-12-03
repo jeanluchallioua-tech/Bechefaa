@@ -48,7 +48,11 @@ def register_order_notifications_phase33(app):
  let audioCtx=null;
  let wanted=true;
  let unlocking=false;
- let soundSettings={enabled:true,volume:.82};
+ const alertSource=PAGE==='pos'?'site':'general';
+ function soundAvailable(){
+   const channels=PAGE==='pos'?['site','deliveroo','ubereats']:['general'];
+   return channels.some(channel=>{const policy=notificationSoundPolicy(soundPreferences,PAGE,channel);return policy.enabled&&policy.volume>0;});
+ }
  let soundPreferences={};
  safeSet(SOUND_KEY,'1');
 
@@ -56,7 +60,7 @@ def register_order_notifications_phase33(app):
    try{
      const r=await fetch('/api/notification-settings',{cache:'no-store'}),d=await r.json();
      if(!r.ok||!d||!d.ok)return;
-     soundPreferences=d;soundSettings=notificationSoundPolicy(d,PAGE);
+     soundPreferences=d;
      updateButton();
    }catch(e){}
  }
@@ -69,7 +73,7 @@ def register_order_notifications_phase33(app):
  }
  function isAudioReady(){return !!(audioCtx&&audioCtx.state==='running')}
  async function unlock(test){
-   if(!soundSettings.enabled||unlocking)return isAudioReady();
+   if(!soundAvailable()||unlocking)return isAudioReady();
    unlocking=true;
    const ctx=getCtx();
    if(!ctx){unlocking=false;return false}
@@ -82,7 +86,7 @@ def register_order_notifications_phase33(app):
    unlocking=false;
    if(ctx.state!=='running'){updateButton();return false}
    wanted=true;safeSet(SOUND_KEY,'1');updateButton();
-   if(test||pendingBeep)beep(pendingBeep?pendingSource:'general');
+   if(test||pendingBeep)beep(pendingBeep?pendingSource:alertSource);
    return true;
  }
  function tone(ctx,start,freq,duration,volume){
@@ -102,7 +106,9 @@ def register_order_notifications_phase33(app):
      if(!ctx||ctx.state!=='running'){pendingBeep=true;pendingSource=source;updateButton();return;}
      pendingBeep=false;updateButton();
      const t=ctx.currentTime+.015,v=policy.volume;
-     tone(ctx,t,920,.22,v*.88);tone(ctx,t+.28,1080,.22,v*.95);tone(ctx,t+.56,920,.30,v);
+     for(const [offset,frequency,duration,gain] of notificationSoundPattern(PAGE,policy.channel)){
+       tone(ctx,t+offset,frequency,duration,v*gain);
+     }
    }catch(e){}
  }
  function updateButton(){
@@ -123,14 +129,14 @@ def register_order_notifications_phase33(app):
        await unlock(false);await loadSoundSettings();
        const order={id:'notification-test-'+Date.now(),num:0,status:'À préparer',sales_channel:'SITE',customer_name:'TEST DES ALERTES',ticket_type:'À emporter',updated_at:Date.now()};
        const detected=inspect([order],{simulation:true});
-       status.textContent=(detected?'Arrivée détectée. ':'Arrivée non détectée. ')+(soundSettings.enabled&&soundSettings.volume>0?(isAudioReady()?'Son déclenché : vérifiez que vous entendez le bip.':'Son bloqué par le navigateur. Touchez puis réessayez.'):'Son désactivé ou volume à zéro dans les réglages.');
+       status.textContent=(detected?'Arrivée détectée. ':'Arrivée non détectée. ')+(notificationSoundPolicy(soundPreferences,PAGE,alertSource).enabled&&notificationSoundPolicy(soundPreferences,PAGE,alertSource).volume>0?(isAudioReady()?'Son déclenché : vérifiez que vous entendez le bip.':'Son bloqué par le navigateur. Touchez puis réessayez.'):'Son désactivé ou volume à zéro dans les réglages.');
      }catch(e){status.textContent='Test impossible : '+e.message}
      finally{buttons[0].disabled=false}
    };
    buttons[1].onclick=()=>panel.remove();document.body.appendChild(panel);
  }
  function unlockOnInteraction(){
-   if(!soundSettings.enabled||isAudioReady()||unlocking)return;
+   if(!soundAvailable()||isAudioReady()||unlocking)return;
    const ctx=getCtx();
    if(!ctx)return;
    try{
@@ -147,7 +153,7 @@ def register_order_notifications_phase33(app):
  });
  function retryUnlockIfAllowed(){
    try{
-     if(soundSettings.enabled&&!isAudioReady()&&navigator.userActivation&&navigator.userActivation.hasBeenActive){
+     if(soundAvailable()&&!isAudioReady()&&navigator.userActivation&&navigator.userActivation.hasBeenActive){
        unlock(false);
      }
    }catch(e){}
