@@ -409,6 +409,16 @@ def run_hours_trial(conn, client, token, url):
         message = 'Modification non confirmée. Planning initial relu et vérifié.'
     return {'ok': confirmed or bool(row), 'message': message, 'provider_http_status': refusal}
 
+def read_stock_lists(data):
+    if not isinstance(data, dict) or not {'unavailable_ids', 'hidden_ids'} <= data.keys():
+        raise ValueError('Format de disponibilité inattendu.')
+    values = tuple([] if data[key] is None else data[key]
+                   for key in ('unavailable_ids', 'hidden_ids'))
+    if not all(isinstance(value, list) for value in values):
+        raise ValueError('Format de disponibilité inattendu.')
+    return values
+
+
 def ensure_table(conn):
     conn.execute('''CREATE TABLE IF NOT EXISTS deliveroo_production_menu_attempts(
         digest TEXT PRIMARY KEY, brand_id TEXT NOT NULL, site_id TEXT NOT NULL,
@@ -493,6 +503,74 @@ def register_deliveroo_production_menu_phase6(app, db):
                     conn.execute('SELECT pg_advisory_unlock(hashtext(%s))', (key,))
         except Exception:
             return jsonify(ok=False, message='Test interrompu. Vérifiez les horaires. Toute sauvegarde en attente sera traitée avant un nouvel essai.'), 502
+
+    @app.post('/api/deliveroo/production-item-availability')
+    def production_item_availability():
+        from flask import session
+        from .deliveroo_menu_builder_phase6 import _safe_id
+        from .security_pin_phase44 import COOKIE_NAME
+        import time
+
+        if (request.headers.get('Origin') != 'https://caisse.bechefaa.fr'
+                or not request.is_json or session.get('caisse_auth') is not True):
+            return jsonify(ok=False, message='Session administrateur requise.'), 403
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict):
+            return jsonify(ok=False, message='Requête invalide.'), 400
+        product_id, status = body.get('product_id'), body.get('status')
+        if not isinstance(product_id, str) or not product_id or status not in ('available', 'unavailable'):
+            return jsonify(ok=False, message='Produit ou état invalide.'), 400
+
+        stage = 'configuration'
+        try:
+            dest = target()
+            if (dest['brand_id'], dest['menu_id'], dest['site_id']) != (
+                    'bechefaa-fr', 'bechefaa-menu-01', 'bechefaa-fontenay-01'):
+                return jsonify(ok=False, message='Cible Deliveroo inattendue.'), 409
+            url = API_HOST + '/menu/v1/brands/bechefaa-fr/menus/bechefaa-menu-01/item_unavailabilities/bechefaa-fontenay-01'
+            with db() as conn, conn.transaction():
+                admin = conn.execute("""SELECT 1 FROM caisse_security_sessions s
+                    JOIN caisse_security_users u ON u.user_key=s.user_key
+                    WHERE s.token=%s AND s.user_key='ADMIN' AND u.pin_hash <> ''
+                    AND s.expires_at > EXTRACT(EPOCH FROM NOW()) * 1000""",
+                    (request.cookies.get(COOKIE_NAME, ''),)).fetchone()
+                if not admin:
+                    return jsonify(ok=False, message='Ouvrez une session Administrateur dans la zone sécurité.'), 403
+                key = 'deliveroo-item-availability-trial:bechefaa-fontenay-01'
+                if not conn.execute('SELECT pg_try_advisory_xact_lock(hashtext(%s)) AS locked', (key,)).fetchone()['locked']:
+                    return jsonify(ok=False, message='Une opération de disponibilité est déjà en cours.'), 409
+                row = conn.execute("""SELECT product FROM catalog_admin_v2,
+                    jsonb_array_elements(data_json::jsonb->'products') AS products(product)
+                    WHERE id=1 AND product->>'id'=%s""", (product_id,)).fetchone()
+                if not row or row['product'].get('deliveroo_visible') is False:
+                    return jsonify(ok=False, message='Ce produit ne fait pas partie du catalogue Deliveroo.'), 404
+                item = _safe_id('item', product_id)
+                trial_table = conn.execute("SELECT to_regclass('deliveroo_item_availability_trial') AS name").fetchone()['name']
+                if trial_table and conn.execute('SELECT 1 FROM deliveroo_item_availability_trial WHERE item_id=%s', (item,)).fetchone():
+                    return jsonify(ok=False, message='Une remise en vente après essai est en attente.'), 409
+
+                client = app.config['BECHEFAA_DELIVEROO_MENU_TRANSPORT']
+                token = client.token()
+                stage = 'lecture'
+                before = client.send(url, 'GET', token=token)
+                ids = read_stock_lists(before)
+                if item in ids[1]:
+                    return jsonify(ok=False, message='Le produit est masqué dans Deliveroo. Vérifiez sa visibilité dans le Hub.'), 409
+                time.sleep(1.1)
+                stage = 'mise_a_jour'
+                payload = {'item_unavailabilities': [{'item_id': item, 'status': status}]}
+                client.send(url, 'POST', data=json.dumps(payload).encode(),
+                            token=token, json_response=False)
+                time.sleep(1.1)
+                stage = 'relecture'
+                unavailable, hidden = read_stock_lists(client.send(url, 'GET', token=token))
+                if item in hidden or (item in unavailable) != (status == 'unavailable'):
+                    return jsonify(ok=False, stage=stage, message='Le changement n’a pas été confirmé par Deliveroo.'), 502
+                message = 'Produit remis en vente sur Deliveroo.' if status == 'available' else 'Produit marqué indisponible sur Deliveroo.'
+                return jsonify(ok=True, status=status, item_id=item, message=message)
+        except Exception as exc:
+            return jsonify(ok=False, stage=stage, provider_http_status=getattr(exc, 'status', None),
+                           message='Disponibilité Deliveroo non confirmée.'), 502
 
     @app.post('/api/deliveroo/production-item-availability/trial')
     def production_item_availability_trial():
