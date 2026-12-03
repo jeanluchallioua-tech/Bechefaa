@@ -419,26 +419,30 @@ def read_stock_lists(data):
     return values
 
 
+class MenuComparisonError(ValueError):
+    pass
+
+
 def menu_price_changes(local_document, live_document):
     """Compare base prices by Deliveroo item ID, excluding modifier choices."""
     def items(document):
-        menu = document.get('menu', document)
-        rows = menu['items']
+        menu = document.get('menu', document) if isinstance(document, dict) else None
+        rows = menu.get('items') if isinstance(menu, dict) else None
         if not isinstance(rows, list) or not rows:
-            raise ValueError('Menu Deliveroo vide ou incomplet.')
+            raise MenuComparisonError('Menu Deliveroo vide ou incomplet.')
         items_by_id = {}
         for item in rows:
             if item.get('type') not in ('ITEM', 'BUNDLE'):
                 continue
             if item['id'] in items_by_id:
-                raise ValueError('Référence produit en double.')
+                raise MenuComparisonError('Référence produit en double.')
             items_by_id[item['id']] = item
         return menu.get('currency_code'), items_by_id
 
     currency, local = items(local_document)
     live_currency, live = items(live_document)
     if not currency or currency != live_currency or not local or not live:
-        raise ValueError('Les deux menus ne sont pas comparables.')
+        raise MenuComparisonError('Les deux menus ne sont pas comparables.')
     changes = []
     for item_id in sorted(local.keys() | live.keys()):
         planned = local.get(item_id)
@@ -472,18 +476,27 @@ def fetch_live_menu(client, dest):
     metadata = client.send(endpoint, 'GET', token=client.token(), stage='live_menu')
     url = metadata.get('s3_url')
     if not isinstance(url, str):
-        raise ValueError('Deliveroo n’a pas fourni le lien du menu publié.')
+        raise MenuComparisonError('Deliveroo n’a pas fourni le lien du menu publié.')
     parsed = urllib.parse.urlsplit(url)
     if (parsed.scheme != 'https' or parsed.netloc != 'partner-menu-uploads-dp-production.s3.eu-west-1.amazonaws.com'
             or not parsed.path.startswith('/LiveMenu/')
             or not parsed.path.endswith(f'/menus/{menu_id}/liveUpload.json')):
-        raise ValueError('Adresse de lecture du menu Deliveroo inattendue.')
+        raise MenuComparisonError('Adresse de lecture du menu Deliveroo inattendue.')
     limit = 16 * 1024 * 1024
-    with urllib.request.build_opener(NoRedirect()).open(url, timeout=15) as response:
-        payload = response.read(limit + 1)
+    try:
+        with urllib.request.build_opener(NoRedirect()).open(url, timeout=15) as response:
+            payload = response.read(limit + 1)
+    except urllib.error.HTTPError as exc:
+        exc.close()
+        raise MenuComparisonError(f'Téléchargement du menu publié refusé (HTTP {exc.code}).') from None
+    except (TimeoutError, urllib.error.URLError):
+        raise MenuComparisonError('Téléchargement du menu publié indisponible.') from None
     if len(payload) > limit:
-        raise ValueError('Le menu Deliveroo dépasse la taille de lecture autorisée.')
-    return json.loads(payload)
+        raise MenuComparisonError('Le menu Deliveroo dépasse la taille de lecture autorisée.')
+    try:
+        return json.loads(payload)
+    except ValueError:
+        raise MenuComparisonError('Le document publié n’est pas un JSON lisible.') from None
 
 
 def ensure_table(conn):
@@ -527,6 +540,8 @@ def register_deliveroo_production_menu_phase6(app, db):
         except ProviderFailure as exc:
             return jsonify(ok=False, error='Lecture du menu publié refusée par Deliveroo.',
                            provider_http_status=exc.status), 502
+        except MenuComparisonError as exc:
+            return jsonify(ok=False, error=str(exc)), 502
         except Exception:
             return jsonify(ok=False, error='Comparaison indisponible. Le menu publié n’a pas pu être vérifié.'), 502
 
