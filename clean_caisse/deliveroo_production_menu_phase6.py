@@ -539,7 +539,7 @@ def register_deliveroo_production_menu_phase6(app, db):
                         data = client.send(url, 'GET', token=token)
                         unavailable, hidden = data.get('unavailable_ids'), data.get('hidden_ids')
                         if not isinstance(unavailable, list) or not isinstance(hidden, list):
-                            raise ValueError('Réponse de disponibilité inattendue.')
+                            raise ValueError('Format de disponibilité inattendu.')
                         return 'hidden' if item in hidden else 'unavailable' if item in unavailable else 'available'
 
                     def write(status):
@@ -586,7 +586,7 @@ def register_deliveroo_production_menu_phase6(app, db):
                     conn.execute('SELECT pg_advisory_unlock(hashtext(%s))', (key,))
         except Exception as exc:
             return jsonify(ok=False, stage=stage, provider_http_status=getattr(exc, 'status', None),
-                           message='Essai interrompu. Consultez le statut d’Evian chez Deliveroo.'), 502
+                           message='Essai interrompu à l’étape ' + stage + '. Consultez le statut d’Evian chez Deliveroo.'), 502
 
     @app.get('/api/deliveroo/production-site-hours')
     def production_site_hours():
