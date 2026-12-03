@@ -40,6 +40,22 @@ def load_plu_map(db):
     return build_plu_map(data)
 
 
+def matches_reordered_option(plu, expected, parent, received_name, mapping):
+    """Recognize a position change within the same product and option group."""
+    if parent is None or expected['parent'] != parent or not received_name:
+        return False
+    group, separator, position = plu.rpartition(':')
+    if not separator or not position.isdecimal() or not group.startswith(f'opt:{parent}:'):
+        return False
+    prefix = group + ':'
+    candidates = (
+        entry for key, entry in mapping.items()
+        if key.startswith(prefix) and key[len(prefix):].isdecimal()
+        and entry['parent'] == parent and entry['name'] == received_name
+    )
+    return sum(1 for _ in candidates) == 1
+
+
 def check_order_plus(order,mapping):
     """Return (API fail reason, invalid field paths), or (None, [])."""
     errors=[];unknown=False
@@ -53,10 +69,12 @@ def check_order_plus(order,mapping):
             current=f'{path}[{index}]'
             if not isinstance(item,dict): unknown=True;errors.append(current);continue
             plu=str(item.get('pos_item_id') or '').strip();expected=mapping.get(plu)
+            received_name = normalized_name(item.get('name') or item.get('operational_name'))
             if not expected: unknown=True;errors.append(current)
             elif ((expected['parent']!=parent and not
                    (expected['parent'] is None and plu in bundle_children.get(parent,set())))
-                  or expected['name']!=normalized_name(item.get('name') or item.get('operational_name'))):
+                  or (expected['name'] != received_name and not
+                      matches_reordered_option(plu, expected, parent, received_name, mapping))):
                 errors.append(current)
             next_parent=plu if expected and expected['parent'] is None else parent
             walk(item.get('modifiers'),current+'.modifiers',next_parent)
