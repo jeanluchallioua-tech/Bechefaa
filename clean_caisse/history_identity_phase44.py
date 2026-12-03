@@ -102,6 +102,7 @@ function historyIdentity(o){
 .history-origin-label[data-origin="SITE INTERNET"]{background:#dbeafe;color:#1e3a8a}
 .history-origin-label[data-origin="DELIVEROO"]{background:#a7f3eb;color:#134e4a}
 .history-origin-label[data-origin="UBER EATS"]{background:#dcfce7;color:#14532d}
+.history-deliveroo-reconciliation{margin:0 0 12px;padding:12px 14px;border:1px solid #e8ad41;border-radius:8px;background:#fff3d4;color:#643700;font-weight:700}
 .history-clean-date{font-size:11px;color:#98a2b3;margin-top:4px}
 .history-clean-overlay{display:none;position:fixed;inset:0;z-index:18000;background:rgba(15,23,42,.62);padding:18px;align-items:center;justify-content:center}
 .history-clean-overlay.open{display:flex}
@@ -202,7 +203,41 @@ function historyIdentity(o){
       wrapped.__historyCleanWrapped=true;render=wrapped;
     }
     decorateCards();
-    const list=document.getElementById('list');if(list)new MutationObserver(()=>setTimeout(decorateCards,0)).observe(list,{childList:true,subtree:true});
+    const list=document.getElementById('list');
+    if(list){
+      const warning=document.createElement('aside');
+      warning.setAttribute('role','status');
+      warning.className='history-deliveroo-reconciliation';
+      warning.hidden=true;
+      list.before(warning);
+      let checking=false;
+      async function refreshDeliverooWarning(){
+        if(document.hidden||checking)return;
+        checking=true;
+        try{
+          const reply=await fetch('/api/deliveroo/production-order-reconciliation',{cache:'no-store'});
+          if(!reply.ok)return;
+          const data=await reply.json();
+          if(!data.ok||!Array.isArray(data.orders))return;
+          const pending=data.orders.filter(order=>{
+            if(order.result!=='accepted_without_ticket'||!Array.isArray(order.events))return false;
+            const accepted=order.events.filter(event=>['accepted','confirmed'].includes(event.status));
+            const timestamp=Date.parse(accepted[0]?.received_at);
+            return Number.isFinite(timestamp)&&Date.now()-timestamp>=60000;
+          });
+          warning.hidden=!pending.length;
+          if(!pending.length)return;
+          const format=new Intl.DateTimeFormat('fr-FR',{hour:'2-digit',minute:'2-digit',timeZone:'Europe/Paris'});
+          const times=pending.map(order=>format.format(new Date(order.first_notification)));
+          const label=pending.length===1?'commande Deliveroo acceptée sans ticket':'commandes Deliveroo acceptées sans ticket';
+          warning.textContent=pending.length+' '+label+' ('+times.join(', ')+'). Vérifiez les commandes dans Deliveroo.';
+        }catch(e){}finally{checking=false;}
+      }
+      refreshDeliverooWarning();
+      setInterval(refreshDeliverooWarning,60000);
+      document.addEventListener('visibilitychange',refreshDeliverooWarning);
+    }
+    if(list)new MutationObserver(()=>setTimeout(decorateCards,0)).observe(list,{childList:true,subtree:true});
   });
 })();
 </script>
