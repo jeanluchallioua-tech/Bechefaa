@@ -182,6 +182,62 @@ def register_deliveroo_production_phase6(app, db):
             rows=conn.execute('SELECT event,received_at FROM deliveroo_production_events ORDER BY received_at DESC LIMIT 10').fetchall()
         return jsonify({'ok':True,'read_only':True,'revision':REVISION,'events':[{'event':row['event'],'received_at':row['received_at'].isoformat()} for row in rows]})
 
+    @app.get('/api/deliveroo/production-order-reconciliation')
+    def deliveroo_production_order_reconciliation():
+        import uuid
+        from flask import session
+
+        if not production_enabled() or session.get('caisse_auth') is not True:
+            return jsonify(ok=False, error='Session caisse de production requise.'), 403
+        try:
+            with db() as conn, conn.transaction():
+                conn.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY')
+                rows = conn.execute("""SELECT order_id, event, received_at, payload
+                    FROM deliveroo_production_events
+                    WHERE received_at >= date_trunc('day', NOW() AT TIME ZONE 'Europe/Paris')
+                                         AT TIME ZONE 'Europe/Paris'
+                      AND order_id IS NOT NULL AND order_id <> ''
+                    ORDER BY received_at, sequence_guid""").fetchall()
+                orders = {}
+                for row in rows:
+                    order_id = row['order_id']
+                    entry = orders.setdefault(order_id, {
+                        'first_notification': row['received_at'].isoformat(),
+                        'new_notification_received': False,
+                        'events': [],
+                    })
+                    entry['new_notification_received'] |= row['event'] == 'order.new'
+                    status, _ = order_status_and_log(row['payload'])
+                    entry['events'].append({'event': row['event'], 'status': status,
+                                            'received_at': row['received_at'].isoformat()})
+
+                pos_ids = {'deliveroo-' + uuid.uuid5(uuid.NAMESPACE_URL, order_id).hex: details
+                           for order_id, details in orders.items()}
+                saved = conn.execute("""SELECT id, num, status, cancellation_hidden
+                    FROM caisse_orders WHERE id = ANY(%s) AND sales_channel = 'DELIVEROO'""",
+                    (list(pos_ids),)).fetchall() if pos_ids else []
+                for row in saved:
+                    pos_ids[row['id']]['ticket'] = {'number': row['num'], 'status': row['status'],
+                                                    'hidden_from_history': bool(row['cancellation_hidden'])}
+            for details in orders.values():
+                ticket = details.get('ticket')
+                terminal = any(event['status'] in ('canceled', 'cancelled', 'rejected', 'declined')
+                               for event in details['events'])
+                accepted = any(event['status'] in ('accepted', 'confirmed') for event in details['events'])
+                if ticket:
+                    details['result'] = 'imported_hidden' if ticket['hidden_from_history'] else 'imported'
+                elif terminal:
+                    details['result'] = 'cancelled_or_rejected'
+                elif accepted:
+                    details['result'] = 'accepted_without_ticket'
+                else:
+                    details['result'] = 'waiting_for_acceptance'
+            response = jsonify(ok=True, read_only=True, timezone='Europe/Paris', orders=list(orders.values()))
+            response.headers['Cache-Control'] = 'no-store'
+            return response
+        except Exception:
+            return jsonify(ok=False, error='Rapprochement Deliveroo indisponible.'), 503
+
     @app.before_request
     def protect_external_order_edits():
         if not production_enabled(): return None
