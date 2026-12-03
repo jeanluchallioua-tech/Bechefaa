@@ -494,6 +494,100 @@ def register_deliveroo_production_menu_phase6(app, db):
         except Exception:
             return jsonify(ok=False, message='Test interrompu. Vérifiez les horaires. Toute sauvegarde en attente sera traitée avant un nouvel essai.'), 502
 
+    @app.post('/api/deliveroo/production-item-availability/trial')
+    def production_item_availability_trial():
+        from flask import session
+        from .security_pin_phase44 import COOKIE_NAME
+        import time
+
+        if (request.headers.get('Origin') != 'https://caisse.bechefaa.fr'
+                or not request.is_json or session.get('caisse_auth') is not True):
+            return jsonify(ok=False, message='Session administrateur requise.'), 403
+        item = 'item_68'
+        stage = 'configuration'
+        try:
+            dest = target()
+            if (dest['brand_id'], dest['menu_id'], dest['site_id']) != (
+                    'bechefaa-fr', 'bechefaa-menu-01', 'bechefaa-fontenay-01'):
+                return jsonify(ok=False, message='Établissement ou menu inattendu.'), 409
+            url = API_HOST + '/menu/v1/brands/bechefaa-fr/menus/bechefaa-menu-01/item_unavailabilities/bechefaa-fontenay-01'
+            with db() as conn:
+                admin = conn.execute("""SELECT 1 FROM caisse_security_sessions s
+                    JOIN caisse_security_users u ON u.user_key=s.user_key
+                    WHERE s.token=%s AND s.user_key='ADMIN' AND u.pin_hash <> ''
+                    AND s.expires_at > EXTRACT(EPOCH FROM NOW()) * 1000""",
+                    (request.cookies.get(COOKIE_NAME, ''),)).fetchone()
+                if not admin:
+                    return jsonify(ok=False, message='Ouvrez une session Administrateur dans la zone sécurité.'), 403
+                key = 'deliveroo-item-availability-trial:bechefaa-fontenay-01'
+                if not conn.execute('SELECT pg_try_advisory_lock(hashtext(%s)) AS locked', (key,)).fetchone()['locked']:
+                    return jsonify(ok=False, message='Un essai est déjà en cours.'), 409
+                try:
+                    client = app.config['BECHEFAA_DELIVEROO_MENU_TRANSPORT']
+                    token = client.token()
+
+                    last_request = None
+
+                    def pace():
+                        nonlocal last_request
+                        if last_request is not None:
+                            time.sleep(max(0, 1.1 - (time.monotonic() - last_request)))
+                        last_request = time.monotonic()
+
+                    def read():
+                        pace()
+                        data = client.send(url, 'GET', token=token)
+                        unavailable, hidden = data.get('unavailable_ids'), data.get('hidden_ids')
+                        if not isinstance(unavailable, list) or not isinstance(hidden, list):
+                            raise ValueError('Réponse de disponibilité inattendue.')
+                        return 'hidden' if item in hidden else 'unavailable' if item in unavailable else 'available'
+
+                    def write(status):
+                        pace()
+                        payload = {'item_unavailabilities': [{'item_id': item, 'status': status}]}
+                        client.send(url, 'POST', data=json.dumps(payload).encode(),
+                                    token=token, json_response=False)
+
+                    conn.execute('CREATE TABLE IF NOT EXISTS deliveroo_item_availability_trial (item_id text PRIMARY KEY)')
+                    pending = conn.execute('SELECT 1 FROM deliveroo_item_availability_trial WHERE item_id=%s', (item,)).fetchone()
+                    stage = 'lecture_initiale'
+                    before = read()
+                    if before == 'hidden' or (not pending and before != 'available'):
+                        return jsonify(ok=False, message='Evian est déjà indisponible ou masqué. Essai non lancé.'), 409
+
+                    confirmed = False
+                    provider_status = None
+                    if not pending:
+                        conn.execute('INSERT INTO deliveroo_item_availability_trial VALUES (%s)', (item,))
+                        conn.commit()
+                        stage = 'indisponibilite'
+                        try:
+                            write('unavailable')
+                            confirmed = read() == 'unavailable'
+                        except Exception as exc:
+                            provider_status = getattr(exc, 'status', None)
+
+                    stage = 'restauration'
+                    if not pending or before != 'available':
+                        write('available')
+                    if read() != 'available':
+                        return jsonify(ok=False, stage=stage, message='Remise en vente non confirmée. Vérifiez Evian dans Deliveroo.'), 502
+                    conn.execute('DELETE FROM deliveroo_item_availability_trial WHERE item_id=%s', (item,))
+                    conn.commit()
+                    if pending:
+                        message = 'Remise en vente après interruption confirmée par Deliveroo.'
+                    elif confirmed:
+                        message = 'Indisponibilité confirmée. Evian remis en vente et relu chez Deliveroo.'
+                    else:
+                        message = 'Indisponibilité non confirmée. Evian est disponible chez Deliveroo.'
+                    return jsonify(ok=bool(pending) or confirmed, message=message, provider_http_status=provider_status)
+                finally:
+                    conn.rollback()
+                    conn.execute('SELECT pg_advisory_unlock(hashtext(%s))', (key,))
+        except Exception as exc:
+            return jsonify(ok=False, stage=stage, provider_http_status=getattr(exc, 'status', None),
+                           message='Essai interrompu. Consultez le statut d’Evian chez Deliveroo.'), 502
+
     @app.get('/api/deliveroo/production-site-hours')
     def production_site_hours():
         try:
@@ -677,6 +771,7 @@ PAGE = '''<!doctype html><html lang="fr"><meta charset="utf-8"><meta name="viewp
 <style>body{font:16px Arial;background:#f4f7fb;color:#14213d;margin:0}main{max-width:900px;margin:30px auto;padding:24px;background:white;border-radius:16px}button,input{padding:12px;font:inherit;margin:8px 0;max-width:100%;box-sizing:border-box}input{width:100%}button{cursor:pointer}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#edf3fa;padding:16px}#publish{background:#a1271c;color:white}button:disabled{opacity:.5;cursor:not-allowed}</style>
 <main><h1>Menu Deliveroo — Production</h1><p>Vérifiez la cible, les prix, les options, les formules, les photos et les horaires avant publication. Ce menu remplacera celui des établissements ciblés. La connexion des commandes reste une étape distincte dans le Partner Hub.</p>
 <section><h2>Horaires Deliveroo</h2><p>Essai ponctuel en production. Dernière commande vendredi à 13 h 30 et reprise samedi à 18 h 45, puis restauration immédiate du planning initial.</p><button id="hoursTrial" type="button">Tester les horaires et les restaurer</button><p id="hoursResult" role="status"></p></section>
+<section><h2>Disponibilité Deliveroo</h2><button id="stockTrial" type="button">Tester Evian et le remettre en vente</button><p id="stockResult" role="status"></p></section>
 <button id="load">1. Préparer l’aperçu sans envoyer</button><pre id="summary">Aucun aperçu chargé.</pre><a id="document" hidden>Télécharger le menu à vérifier</a>
 <label for="confirm">Pour publier, recopiez exactement la phrase affichée dans l’aperçu :</label><input id="confirm" autocomplete="off"><button id="publish" disabled>2. Publier ce menu en production</button>
 <label style="display:block"><input id="retry" type="checkbox" style="width:auto"> Autoriser une reprise unique si la tentative précédente a été refusée avant l’envoi du menu (403 à la création de l’URL).</label>
@@ -691,6 +786,21 @@ el('hoursTrial').onclick=async()=>{
     el('hoursResult').textContent=result.message+(result.provider_http_status?' (HTTP '+result.provider_http_status+')':'');
   } catch {
     el('hoursResult').textContent='Réponse interrompue. Vérifiez le planning avant toute autre action.';
+  }
+};
+el('stockTrial').onclick=async()=>{
+  if(!window.confirm('Marquer Evian temporairement indisponible sur Deliveroo, puis le remettre en vente ?'))return;
+  el('stockTrial').disabled=true;
+  const result=el('stockResult');
+  result.textContent='Contrôle en cours…';
+  try {
+    const response=await fetch('/api/deliveroo/production-item-availability/trial',{
+      method:'POST',headers:{'Content-Type':'application/json'},body:'{}'
+    });
+    const data=await response.json();
+    result.textContent=data.message+(data.provider_http_status?' (HTTP '+data.provider_http_status+')':'');
+  } catch {
+    result.textContent='Réponse interrompue. Vérifiez Evian chez Deliveroo.';
   }
 };
 el('load').onclick=async()=>{el('resume').disabled=true;el('publish').disabled=true;el('confirm').value='';preview=null;try{let r=await fetch('/api/deliveroo/production-menu-preview',{cache:'no-store'}),d=await r.json();if(!r.ok||!d.ok){show(d);return}preview=d;let {document,...summary}=d;el('summary').textContent=JSON.stringify(summary,null,2);if(blobUrl)URL.revokeObjectURL(blobUrl);blobUrl=URL.createObjectURL(new Blob([JSON.stringify(document,null,2)],{type:'application/json'}));el('document').href=blobUrl;el('document').download='bechefaa-menu-production.json';el('document').textContent='Télécharger le menu à vérifier';el('document').hidden=false;}catch(e){show({error:'Aperçu indisponible.'})}};
