@@ -178,20 +178,49 @@ def register_order_notifications_phase33(app):
    if(!simulation){try{sessionStorage.setItem(PENDING_NOTICE,JSON.stringify({order:{id:order.id,customer_name:order.customer_name,ticket_type:order.ticket_type,sales_channel:order.sales_channel,source:order.source},at:Date.now()}))}catch(_){}}
  }
 
- const SITE_PRINT_KEY='bechefaa_site_prints_v2';
+ const INCOMING_PRINT_KEY='bechefaa_site_prints_v2';
  let printing=false,printTimer=null;
- function autoPrintSiteOrder(order){
-   if(!PRINT_ENABLED||PAGE!=='pos'||!/Android/i.test(navigator.userAgent||'')||!order||!order.id||printing)return;
-   let printed={};try{printed=JSON.parse(localStorage.getItem(SITE_PRINT_KEY)||'{}')}catch(e){}
+ function printReservations(){
+   try{return JSON.parse(localStorage.getItem(INCOMING_PRINT_KEY)||'{}')||{}}
+   catch(e){return {}}
+ }
+ function autoPrintIncomingOrder(order){
+   if(!PRINT_ENABLED||PAGE!=='pos'||document.hidden||!/Android/i.test(navigator.userAgent||'')||!order||!order.id||printing)return;
+   const printed=printReservations();
    if(printed[order.id])return;
    if(typeof window.bechefaaPrintOrderPack!=='function')return;
    printing=true;
    // Reserve this launch before leaving the page for Epson; other orders remain pending.
-   printed[order.id]=Date.now();safeSet(SITE_PRINT_KEY,JSON.stringify(printed));
-   Promise.resolve(window.bechefaaPrintOrderPack(order.id)).catch(e=>{
-     delete printed[order.id];safeSet(SITE_PRINT_KEY,JSON.stringify(printed));printing=false;
+   printed[order.id]=Date.now();safeSet(INCOMING_PRINT_KEY,JSON.stringify(printed));
+   Promise.resolve().then(()=>window.bechefaaPrintOrderPack(order.id)).catch(()=>{
+     const current=printReservations();
+     delete current[order.id];safeSet(INCOMING_PRINT_KEY,JSON.stringify(current));printing=false;
      const el=ensureSiteNotice();if(el){el.textContent='Impression impossible — commande conservée';el.classList.add('show');}
    });
+ }
+
+ function queueIncomingPrints(orders){
+   if(!PRINT_ENABLED||PAGE!=='pos'||document.hidden||printing||printTimer)return;
+   const now=Date.now(),printed=printReservations();
+   const candidates=orders.filter(order=>{
+     const ts=Number(order.updated_at||order.created_at||0);
+     return !printed[order.id]&&['site','deliveroo','ubereats'].includes(notificationChannel(order))
+       &&String(order.status||'').trim()==='À préparer'
+       &&ts>0&&now>=ts&&now-ts<10*60*1000;
+   }).sort((a,b)=>Number(a.num)-Number(b.num));
+   if(!candidates.length)return;
+   printTimer=setTimeout(()=>{
+     printTimer=null;
+     for(const order of candidates){
+       autoPrintIncomingOrder(order);
+       if(printing)break;
+     }
+   },1200);
+ }
+ if(PRINT_ENABLED&&PAGE==='pos'){
+   window.bechefaaPrintIncomingDeliveroo=orders=>queueIncomingPrints(
+     orders.filter(order=>notificationChannel(order)==='deliveroo')
+   );
  }
 
  function inspect(orders,{simulation=false}={}){
@@ -218,13 +247,7 @@ def register_order_notifications_phase33(app):
        .filter(policy=>policy.enabled&&policy.volume>0).sort((a,b)=>b.volume-a.volume);
      if(audible.length)beep(audible[0].channel);
    }
-   if(PRINT_ENABLED&&!simulation){
-     // Retry unlaunched recent orders on return from Epson, not merely the newest order.
-     const toPrint=eligible.filter(o=>String(o.sales_channel||'').toUpperCase()==='SITE').filter(o=>String(o.status||'').trim()==='À préparer').filter(o=>{
-       const ts=Number(o.updated_at||o.created_at||0);return ts>0&&Date.now()-ts<10*60*1000;
-     }).sort((a,b)=>Number(a.num)-Number(b.num));
-     if(!printing&&!printTimer&&toPrint.length)printTimer=setTimeout(()=>{printTimer=null;for(const order of toPrint){autoPrintSiteOrder(order);if(printing)break;}},1200);
-   }
+   if(PRINT_ENABLED&&!simulation)queueIncomingPrints(eligible);
    return fresh.length;
  }
  let pollBusy=false,connectionFailures=0,connectionFailureSince=0;

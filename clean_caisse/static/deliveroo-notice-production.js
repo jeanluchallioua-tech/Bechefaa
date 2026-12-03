@@ -1,5 +1,5 @@
 (()=>{
-// Production Deliveroo notice: validated poller; no printing or payment actions.
+// Production Deliveroo notice and handoff to the shared incoming print queue.
 const deliverooNoticeKey='bechefaa_deliveroo_prod_notice_v1';
 let deliverooNoticeState={seen:{},pending:[]},deliverooNoticeBusy=false,deliverooNoticeInitialized=false;
 try{
@@ -34,6 +34,7 @@ async function checkDeliveroo(){
   if(!banner)return;
   const orders=d.orders.filter(o=>o.id&&String(o.sales_channel||o.source||'').toUpperCase()==='DELIVEROO'
     &&['À préparer','En préparation','Prête'].includes(String(o.status||'').trim()));
+  if(typeof window.bechefaaPrintIncomingDeliveroo==='function')window.bechefaaPrintIncomingDeliveroo(orders);
   const ids=new Set(orders.map(o=>String(o.id)));
   deliverooNoticeState.pending=deliverooNoticeState.pending.filter(o=>ids.has(o.id));
   const fresh=orders.filter(o=>!deliverooNoticeState.seen[String(o.id)]&&
