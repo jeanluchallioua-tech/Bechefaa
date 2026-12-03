@@ -503,6 +503,9 @@ def register_deliveroo_production_menu_phase6(app, db):
         if (request.headers.get('Origin') != 'https://caisse.bechefaa.fr'
                 or not request.is_json or session.get('caisse_auth') is not True):
             return jsonify(ok=False, message='Session administrateur requise.'), 403
+        class AvailabilityFormatError(ValueError):
+            pass
+
         item = 'item_68'
         stage = 'configuration'
         try:
@@ -537,9 +540,14 @@ def register_deliveroo_production_menu_phase6(app, db):
                     def read():
                         pace()
                         data = client.send(url, 'GET', token=token)
-                        unavailable, hidden = data.get('unavailable_ids'), data.get('hidden_ids')
+                        fields = data if isinstance(data, dict) else {}
+                        unavailable, hidden = fields.get('unavailable_ids'), fields.get('hidden_ids')
                         if not isinstance(unavailable, list) or not isinstance(hidden, list):
-                            raise ValueError('Format de disponibilité inattendu.')
+                            shape = ', '.join(
+                                key + '=' + type(value).__name__ for key, value in list(data.items())[:12]
+                                if re.fullmatch(r'[a-z_]{1,40}', key)
+                            ) if isinstance(data, dict) else type(data).__name__
+                            raise AvailabilityFormatError('Format Deliveroo inattendu (' + (shape or 'vide') + ').')
                         return 'hidden' if item in hidden else 'unavailable' if item in unavailable else 'available'
 
                     def write(status):
@@ -584,6 +592,8 @@ def register_deliveroo_production_menu_phase6(app, db):
                 finally:
                     conn.rollback()
                     conn.execute('SELECT pg_advisory_unlock(hashtext(%s))', (key,))
+        except AvailabilityFormatError as exc:
+            return jsonify(ok=False, stage=stage, message=str(exc)), 502
         except Exception as exc:
             return jsonify(ok=False, stage=stage, provider_http_status=getattr(exc, 'status', None),
                            message='Essai interrompu à l’étape ' + stage + '. Consultez le statut d’Evian chez Deliveroo.'), 502
