@@ -762,14 +762,6 @@ border-radius:8px;padding:7px 10px;font:700 11px Arial,sans-serif;box-shadow:0 2
    return true;
  }
 
- async function printOrderPackAutomatically(orderId){
-   const response=await nativeFetch('/api/notification-settings',{cache:'no-store'});
-   if(!response.ok)throw new Error('Réglage d’impression indisponible');
-   const settings=await response.json();
-   if(settings.ok!==true)throw new Error('Réglage d’impression indisponible');
-   if(settings.auto_print_enabled!==false)await printOrderPack(orderId);
- }
-
  window.fetch=async function(input,init){
    const url=typeof input==='string'?input:(input&&input.url)||'';
    const method=String((init&&init.method)||'GET').toUpperCase();
@@ -778,7 +770,7 @@ border-radius:8px;padding:7px 10px;font:700 11px Arial,sans-serif;box-shadow:0 2
      try{
        const d=await res.clone().json();
        if(res.ok && d && d.ok!==false && d.id){
-         printOrderPackAutomatically(d.id).catch(e=>status('err','Epson : '+(e.message||'impression impossible')));
+         printOrderPack(d.id).catch(e=>status('err','Epson : '+(e.message||'impression impossible')));
        }
      }catch(e){}
    }
@@ -791,7 +783,7 @@ border-radius:8px;padding:7px 10px;font:700 11px Arial,sans-serif;box-shadow:0 2
    navigator.serviceWorker.addEventListener('message',e=>{
      const d=e.data||{};
      const ids=Array.isArray(d.print_order_ids)?d.print_order_ids:[];
-     ids.forEach(id=>printOrderPackAutomatically(id).catch(err=>status('err','Epson : '+(err.message||'impression impossible'))));
+     ids.forEach(id=>printOrderPack(id).catch(err=>status('err','Epson : '+(err.message||'impression impossible'))));
    });
  }
 
