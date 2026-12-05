@@ -48,10 +48,14 @@ function order(id,channel){return{id,sales_channel:channel,status:'À préparer'
  assert.equal(pctx.notificationSoundPolicy(prefs,'pos','RESTO').enabled,false);
  assert.equal(pctx.notificationSoundPolicy({...prefs,pos_enabled:false},'pos','DELIVEROO').enabled,true);
  const withoutPrint=await runtime('pos',{...prefs,auto_print_enabled:false});
- withoutPrint.access.inspect([order('site-no-print','SITE')]);
+ withoutPrint.access.inspect([order('uber-no-print','UBER_EATS')]);
  withoutPrint.context.window.bechefaaPrintIncomingDeliveroo([order('roo-no-print','DELIVEROO')]);
  assert.equal(withoutPrint.timers.filter(timer=>timer.delay===1200).length,0);
- assert.equal(withoutPrint.oscillators,2,'muting printing must preserve the site alert');
+ assert.equal(withoutPrint.oscillators,3,'muting printing must preserve the Uber Eats alert');
+ withoutPrint.access.inspect([order('site-print','SITE')]);
+ withoutPrint.timers.filter(timer=>timer.delay===1200).at(-1).fn();
+ await flush();
+ assert.deepEqual(withoutPrint.prints,['site-print']);
  const pos=await runtime('pos',prefs);
  pos.context.window.bechefaaNotifyDeliveroo();assert.equal(pos.oscillators,3);approx(Math.max(...pos.peaks),.25);
  pos.peaks.length=0;pos.context.window.bechefaaNotifyUberEats();assert.equal(pos.oscillators,6);approx(Math.max(...pos.peaks),.5);
