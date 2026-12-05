@@ -184,8 +184,13 @@ def register_order_notifications_phase33(app):
    try{return JSON.parse(localStorage.getItem(INCOMING_PRINT_KEY)||'{}')||{}}
    catch(e){return {}}
  }
+ function incomingPrintEnabled(order){
+   const channel=notificationChannel(order);
+   return channel==='site'||(['deliveroo','ubereats'].includes(channel)&&soundPreferences.auto_print_enabled!==false);
+ }
  function autoPrintIncomingOrder(order){
-   if(!PRINT_ENABLED||soundPreferences.auto_print_enabled===false||PAGE!=='pos'||document.hidden||!/Android/i.test(navigator.userAgent||'')||!order||!order.id||printing)return;
+   if(!PRINT_ENABLED||PAGE!=='pos'||document.hidden||!/Android/i.test(navigator.userAgent||'')||!order||!order.id||printing)return;
+   if(!incomingPrintEnabled(order))return;
    const printed=printReservations();
    if(printed[order.id])return;
    if(typeof window.bechefaaPrintOrderPack!=='function')return;
@@ -200,11 +205,11 @@ def register_order_notifications_phase33(app):
  }
 
  function queueIncomingPrints(orders){
-   if(!PRINT_ENABLED||soundPreferences.auto_print_enabled===false||PAGE!=='pos'||document.hidden||printing||printTimer)return;
+   if(!PRINT_ENABLED||PAGE!=='pos'||document.hidden||printing||printTimer)return;
    const now=Date.now(),printed=printReservations();
    const candidates=orders.filter(order=>{
      const ts=Number(order.updated_at||order.created_at||0);
-     return !printed[order.id]&&['site','deliveroo','ubereats'].includes(notificationChannel(order))
+     return !printed[order.id]&&incomingPrintEnabled(order)
        &&String(order.status||'').trim()==='À préparer'
        &&ts>0&&now>=ts&&now-ts<10*60*1000;
    }).sort((a,b)=>Number(a.num)-Number(b.num));
