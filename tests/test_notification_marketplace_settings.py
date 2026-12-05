@@ -21,7 +21,7 @@ class MarketplaceSettingsTests(unittest.TestCase):
     def setUp(self):
         self.db=MagicMock();self.conn=self.db.return_value.__enter__.return_value
         self.values={'pos_enabled':True,'pos_volume':82,'kitchen_enabled':True,'kitchen_volume':67,
-            'deliveroo_enabled':False,'deliveroo_volume':45,'ubereats_enabled':True,'ubereats_volume':100}
+            'deliveroo_enabled':False,'deliveroo_volume':45,'ubereats_enabled':True,'ubereats_volume':100,'auto_print_enabled':True}
         self.conn.execute.return_value.fetchone.return_value=dict(self.values)
         self.patch=patch.object(settings,'db',self.db);self.patch.start();self.addCleanup(self.patch.stop)
         app=Flask(__name__)
