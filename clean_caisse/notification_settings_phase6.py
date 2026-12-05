@@ -7,7 +7,7 @@ GROUPS = (
     ('pos', 'Site internet', 82), ('kitchen', 'Cuisine', 82),
     ('deliveroo', 'Deliveroo', 100), ('ubereats', 'Uber Eats', 100),
 )
-FIELDS = tuple(field for key, _, _ in GROUPS for field in (key + '_enabled', key + '_volume'))
+FIELDS = tuple(field for key, _, _ in GROUPS for field in (key + '_enabled', key + '_volume')) + ('auto_print_enabled',)
 
 
 def register_notification_settings_phase6(app):
@@ -24,7 +24,8 @@ def register_notification_settings_phase6(app):
             ADD COLUMN IF NOT EXISTS deliveroo_enabled BOOLEAN NOT NULL DEFAULT TRUE,
             ADD COLUMN IF NOT EXISTS deliveroo_volume INTEGER NOT NULL DEFAULT 100,
             ADD COLUMN IF NOT EXISTS ubereats_enabled BOOLEAN NOT NULL DEFAULT TRUE,
-            ADD COLUMN IF NOT EXISTS ubereats_volume INTEGER NOT NULL DEFAULT 100''')
+            ADD COLUMN IF NOT EXISTS ubereats_volume INTEGER NOT NULL DEFAULT 100,
+            ADD COLUMN IF NOT EXISTS auto_print_enabled BOOLEAN NOT NULL DEFAULT TRUE''')
         conn.execute('''INSERT INTO caisse_notification_settings
             (id,pos_enabled,pos_volume,kitchen_enabled,kitchen_volume)
             VALUES (1,TRUE,82,TRUE,82) ON CONFLICT(id) DO NOTHING''')
@@ -115,14 +116,15 @@ def register_notification_settings_phase6(app):
 </style></head><body><div class="top">BÉCHÉFAA • Réglage des notifications</div><main class="wrap">
 <section class="box"><h1>Notifications sonores</h1><p class="muted">Choisissez le volume de chaque provenance. En cuisine, le même son signale toutes les nouvelles commandes.</p><p id="msg" class="msg" role="status">Chargement des réglages…</p></section>
 __SECTIONS__
+<section class="box"><h2>Impression des tickets</h2><label class="row" for="autoPrint"><b>Imprimer automatiquement les tickets cuisine et client</b><input id="autoPrint" class="switch" type="checkbox"></label><p class="muted">Décochez pour travailler sans impression automatique. Les tickets restent imprimables depuis les commandes.</p></section>
 <section class="box"><div class="actions"><button id="saveButton" class="save" onclick="save()" disabled>Enregistrer les réglages</button><button onclick="location.href='/administration'">Retour Administration</button></div></section>
 <section class="box"><h2>Tester une arrivée de commande</h2><p>Aucune commande enregistrée, aucun paiement, aucune impression.</p><div class="actions"><a href="/pos?test_notifications=1">Ouvrir le test caisse</a><a href="/cuisine-preparation?test_notifications=1">Ouvrir le test cuisine</a></div></section>
 </main><script>
 __SOUND_POLICY__
 const $=id=>document.getElementById(id),groups=['pos','kitchen','deliveroo','ubereats'];let settingsLoaded=false,previewContext=null;
 groups.forEach(key=>$(key+'Volume').addEventListener('input',()=>$(key+'Value').textContent=$(key+'Volume').value));
-function formSettings(){const data={};groups.forEach(key=>{data[key+'_enabled']=$(key+'Enabled').checked;data[key+'_volume']=Number($(key+'Volume').value)});return data;}
-async function load(){try{const r=await fetch('/api/notification-settings',{cache:'no-store'}),d=await r.json();if(!r.ok||!d.ok)throw Error(d.error||'Erreur');groups.forEach(key=>{$(key+'Enabled').checked=d[key+'_enabled']!==false;$(key+'Volume').value=d[key+'_volume'];$(key+'Value').textContent=d[key+'_volume']});settingsLoaded=true;$('saveButton').disabled=false;$('msg').textContent='';}catch(e){$('msg').textContent='Erreur : '+e.message;}}
+function formSettings(){const data={auto_print_enabled:$('autoPrint').checked};groups.forEach(key=>{data[key+'_enabled']=$(key+'Enabled').checked;data[key+'_volume']=Number($(key+'Volume').value)});return data;}
+async function load(){try{const r=await fetch('/api/notification-settings',{cache:'no-store'}),d=await r.json();if(!r.ok||!d.ok)throw Error(d.error||'Erreur');groups.forEach(key=>{$(key+'Enabled').checked=d[key+'_enabled']!==false;$(key+'Volume').value=d[key+'_volume'];$(key+'Value').textContent=d[key+'_volume']});$('autoPrint').checked=d.auto_print_enabled!==false;settingsLoaded=true;$('saveButton').disabled=false;$('msg').textContent='';}catch(e){$('msg').textContent='Erreur : '+e.message;}}
 async function save(){if(!settingsLoaded)return;$('saveButton').disabled=true;try{const r=await fetch('/api/notification-settings',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(formSettings())}),d=await r.json();if(!r.ok||!d.ok)throw Error(d.error||'Erreur');$('msg').textContent='Réglages enregistrés.';}catch(e){$('msg').textContent='Erreur : '+e.message;}finally{$('saveButton').disabled=false;}}
 async function testTone(page,channel='general'){if(!settingsLoaded)return;try{const policy=notificationSoundPolicy(formSettings(),page,channel);if(!policy.enabled||policy.volume<=0){$('msg').textContent='Son désactivé ou volume à zéro pour ce test.';return;}const C=window.AudioContext||window.webkitAudioContext;if(!C)throw Error('Son indisponible');if(!previewContext||previewContext.state==='closed')previewContext=new C();await previewContext.resume();if(previewContext.state!=='running')throw Error('Son bloqué par le navigateur');const ctx=previewContext,v=policy.volume,t=ctx.currentTime+.02;notificationSoundPattern(page,policy.channel).forEach(([offset,frequency,duration,gain])=>{const o=ctx.createOscillator(),g=ctx.createGain(),s=t+offset;o.type='square';o.frequency.value=frequency;g.gain.setValueAtTime(.001,s);g.gain.exponentialRampToValueAtTime(Math.max(.001,v*gain),s+.015);g.gain.setValueAtTime(Math.max(.001,v*gain),s+duration-.055);g.gain.exponentialRampToValueAtTime(.001,s+duration);o.connect(g);g.connect(ctx.destination);o.start(s);o.stop(s+duration+.02)});$('msg').textContent='Test sonore déclenché.';}catch(e){$('msg').textContent=e.message;}}
 load();
