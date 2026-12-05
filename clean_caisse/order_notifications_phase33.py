@@ -185,7 +185,7 @@ def register_order_notifications_phase33(app):
    catch(e){return {}}
  }
  function autoPrintIncomingOrder(order){
-   if(!PRINT_ENABLED||PAGE!=='pos'||document.hidden||!/Android/i.test(navigator.userAgent||'')||!order||!order.id||printing)return;
+   if(!PRINT_ENABLED||soundPreferences.auto_print_enabled===false||PAGE!=='pos'||document.hidden||!/Android/i.test(navigator.userAgent||'')||!order||!order.id||printing)return;
    const printed=printReservations();
    if(printed[order.id])return;
    if(typeof window.bechefaaPrintOrderPack!=='function')return;
@@ -200,7 +200,7 @@ def register_order_notifications_phase33(app):
  }
 
  function queueIncomingPrints(orders){
-   if(!PRINT_ENABLED||PAGE!=='pos'||document.hidden||printing||printTimer)return;
+   if(!PRINT_ENABLED||soundPreferences.auto_print_enabled===false||PAGE!=='pos'||document.hidden||printing||printTimer)return;
    const now=Date.now(),printed=printReservations();
    const candidates=orders.filter(order=>{
      const ts=Number(order.updated_at||order.created_at||0);
