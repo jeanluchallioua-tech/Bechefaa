@@ -116,7 +116,7 @@ def register_notification_settings_phase6(app):
 </style></head><body><div class="top">BÉCHÉFAA • Réglage des notifications</div><main class="wrap">
 <section class="box"><h1>Notifications sonores</h1><p class="muted">Choisissez le volume de chaque provenance. En cuisine, le même son signale toutes les nouvelles commandes.</p><p id="msg" class="msg" role="status">Chargement des réglages…</p></section>
 __SECTIONS__
-<section class="box"><h2>Impression des tickets</h2><label class="row" for="autoPrint"><b>Imprimer automatiquement les tickets cuisine et client</b><input id="autoPrint" class="switch" type="checkbox"></label><p class="muted">Décochez pour travailler sans impression automatique. Les tickets restent imprimables depuis les commandes.</p></section>
+<section class="box"><h2>Impression des tickets</h2><label class="row" for="autoPrint"><b>Imprimer automatiquement les tickets Deliveroo et Uber Eats</b><input id="autoPrint" class="switch" type="checkbox"></label><p class="muted">Ce réglage concerne les tickets cuisine et client des commandes Deliveroo et Uber Eats. Les tickets restent imprimables depuis les commandes.</p></section>
 <section class="box"><div class="actions"><button id="saveButton" class="save" onclick="save()" disabled>Enregistrer les réglages</button><button onclick="location.href='/administration'">Retour Administration</button></div></section>
 <section class="box"><h2>Tester une arrivée de commande</h2><p>Aucune commande enregistrée, aucun paiement, aucune impression.</p><div class="actions"><a href="/pos?test_notifications=1">Ouvrir le test caisse</a><a href="/cuisine-preparation?test_notifications=1">Ouvrir le test cuisine</a></div></section>
 </main><script>
