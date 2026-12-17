@@ -105,6 +105,23 @@ def validate_paid_order(order):
             raise ValueError('Invalid item quantity')
 
 
+def scheduled_kitchen_start_ms(order):
+    asap = order.get("asap")
+    scheduled_start_ms = None
+    if asap is False:
+        raw_start = order.get("start_preparing_at")
+        if not isinstance(raw_start, str):
+            raise ValueError("scheduled order missing start_preparing_at")
+        try:
+            start_dt = datetime.fromisoformat(raw_start.replace("Z", "+00:00"))
+            if start_dt.tzinfo is None:
+                raise ValueError("scheduled start has no timezone")
+            scheduled_start_ms = int(start_dt.timestamp() * 1000)
+        except (ValueError, OverflowError) as exc:
+            raise ValueError("invalid scheduled start_preparing_at") from exc
+    return scheduled_start_ms
+
+
 def missing_plu_paths(payload):
     """Only missing identifiers; sandbox English names are never production rules."""
     order = (payload.get('body') or {}).get('order') or {}
@@ -250,6 +267,18 @@ def register_deliveroo_production_phase6(app, db):
                         order = validate_order_context(payload)
                         reason, invalid = check_order_plus(order, mapping)
                         diagnostic.update(current_catalog_issue=reason, invalid_item_paths=invalid)
+                        if not invalid:
+                            try:
+                                validate_paid_order(order)
+                            except (ValueError, KeyError, TypeError, IndexError, AttributeError):
+                                diagnostic['import_check'] = 'payment_or_line_amount_validation_failed'
+                            else:
+                                try:
+                                    scheduled_kitchen_start_ms(order)
+                                except ValueError:
+                                    diagnostic['import_check'] = 'invalid_scheduled_preparation_time'
+                                else:
+                                    diagnostic['import_check'] = 'prechecks_passed_no_ticket'
                         mismatches = []
                         for path in invalid[:12]:
                             fields = re.findall(r'(items|modifiers)\[(\d+)\]', path)
@@ -565,19 +594,7 @@ def register_deliveroo_production_phase6(app, db):
             total+=Decimal(fee_amount)/100
         # Deliveroo schedules are UTC timestamps. Invalid scheduled data must not
         # silently turn a scheduled order into an immediate kitchen ticket.
-        asap = order.get("asap")
-        scheduled_start_ms = None
-        if asap is False:
-            raw_start = order.get("start_preparing_at")
-            if not isinstance(raw_start, str):
-                raise ValueError("scheduled order missing start_preparing_at")
-            try:
-                start_dt = datetime.fromisoformat(raw_start.replace("Z", "+00:00"))
-                if start_dt.tzinfo is None:
-                    raise ValueError("scheduled start has no timezone")
-                scheduled_start_ms = int(start_dt.timestamp() * 1000)
-            except (ValueError, OverflowError) as exc:
-                raise ValueError("invalid scheduled start_preparing_at") from exc
+        scheduled_start_ms = scheduled_kitchen_start_ms(order)
         now = int(time.time() * 1000)
         pos_id = "deliveroo-" + uuid.uuid5(uuid.NAMESPACE_URL, external_id).hex
         with db() as conn:
@@ -713,10 +730,12 @@ def register_deliveroo_production_phase6(app, db):
         if kind=='menu':
             # Existing menu receiver verifies and records the signed menu event.
             return old_menu()
+        stage='order_context'
         try:
             order=validate_order_context(payload)
             if payload.get('event') not in ('order.new','order.status_update'):
                 return Response(status=400)
+            stage='persist_event'
             _persist_order_event(payload)
             status=str(order.get('status') or '').lower()
             if status=='placed':
@@ -735,31 +754,39 @@ def register_deliveroo_production_phase6(app, db):
                 return Response(status=200)
             if status not in ('accepted','confirmed'): return Response(status=200)
             if not _accepted_in_status_log(payload): return Response(status=503)
+            stage='store_metadata'
             # Metadata precedes the POS insert: scheduled orders cannot leak to kitchen.
             _store_metadata(payload)
             import uuid
             pos_id='deliveroo-'+uuid.uuid5(uuid.NAMESPACE_URL,order['id']).hex
+            stage='prior_events'
             with db() as conn:
                 prior=conn.execute('SELECT payload FROM deliveroo_production_events WHERE order_id=%s',(order['id'],)).fetchall()
                 if any(order_status_and_log(row['payload'])[0] in ('canceled','cancelled','rejected') for row in prior):
                     return Response(status=200)
-                rejected=conn.execute("SELECT order_id FROM deliveroo_production_jobs WHERE order_id=%s AND kind='decision' AND target_status='rejected' AND http_status=204 AND state IN ('sent','applied')",(order['id'],)).fetchone()
+                jobs=conn.execute("SELECT to_regclass('deliveroo_production_jobs') AS table_name").fetchone()
+                rejected=None
+                if jobs and jobs['table_name']:
+                    rejected=conn.execute("SELECT order_id FROM deliveroo_production_jobs WHERE order_id=%s AND kind='decision' AND target_status='rejected' AND http_status=204 AND state IN ('sent','applied')",(order['id'],)).fetchone()
                 if rejected:return Response(status=200)
                 existing=conn.execute("SELECT id FROM caisse_orders WHERE id=%s AND sales_channel='DELIVEROO'",(pos_id,)).fetchone()
             if not existing:
+                stage='catalogue_validation'
                 fail_reason,invalid_plus=check_order_plus(order,load_plu_map(db))
                 if invalid_plus:
                     _sync_status(order['id'],'failed',fail_reason)
                     return Response(status=200)
+                stage='pos_insert'
                 result=_bridge_order_new(payload)
                 if result == 'terminal_event_received': return Response(status=200)
                 if result not in ('created','duplicate'): return Response(status=503)
+            stage='sync_status'
             _sync_status(order['id'],state=status)
             automatic.observe(order)
             return Response(status=200)
-        except Exception:
+        except Exception as exc:
             # Do not print payloads, phone numbers, credentials or response bodies.
-            app.logger.error('Deliveroo production webhook failed; event remains retryable')
+            app.logger.error('Deliveroo production webhook failed; event remains retryable (stage=%s, type=%s)', stage, type(exc).__name__)
             return Response(status=503)
 
     old_menu=app.view_functions['deliveroo_menu_webhook_phase6']
