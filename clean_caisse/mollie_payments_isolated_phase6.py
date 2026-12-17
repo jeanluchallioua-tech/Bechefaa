@@ -390,6 +390,9 @@ def _finalize_payment(app, db, ensure_order_schema, payment_id, *, test_mode=Fal
         with db() as conn:
             with conn.transaction():
                 result = _apply_paid_payment(conn, ensure_order_schema, payment)
+        if not test_mode and result.get("payment_status") == "PAYÉE" and not result.get("duplicate"):
+            from .site_paid_email import queue_paid_site_receipt
+            queue_paid_site_receipt(db, order_id)
         kitchen = _send_paid_order_to_kitchen(app, order_id)
         if not kitchen.get("ok"):
             raise RuntimeError("Paiement enregistré, envoi cuisine à réessayer")

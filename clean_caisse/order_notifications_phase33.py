@@ -180,19 +180,36 @@ def register_order_notifications_phase33(app):
 
  const INCOMING_PRINT_KEY='bechefaa_site_prints_v2';
  let printing=false,printTimer=null;
+ const DEFERRED_KEY='bechefaa_deferred_incoming_v2';
+ let deferred={};
+ try{deferred=JSON.parse(sessionStorage.getItem(DEFERRED_KEY)||'{}')||{}}catch(_){}
+ function rememberDeferred(id){
+   const now=Date.now();
+   for(const key of Object.keys(deferred))if(now-Number(deferred[key])>=2*60*60*1000)delete deferred[key];
+   deferred[id]=now;
+   try{sessionStorage.setItem(DEFERRED_KEY,JSON.stringify(deferred))}catch(_){}
+ }
+ function cashierBusy(){
+   return (typeof ORDER!=='undefined'&&Array.isArray(ORDER)&&ORDER.length>0)
+     || (typeof SAVE_IN_FLIGHT!=='undefined'&&!!SAVE_IN_FLIGHT)
+     || (typeof LAST_SAVED_ORDER!=='undefined'&&!!LAST_SAVED_ORDER?.id)
+     || !!window.bechefaaPendingEdit?.isEditing()
+     || !!document.querySelector?.('.pos-final-options-overlay.open');
+ }
  function printReservations(){
    try{return JSON.parse(localStorage.getItem(INCOMING_PRINT_KEY)||'{}')||{}}
    catch(e){return {}}
  }
  function incomingPrintEnabled(order){
    const channel=notificationChannel(order);
-   return channel==='site'||(['deliveroo','ubereats'].includes(channel)&&soundPreferences.auto_print_enabled!==false);
+   return channel==='site'||(['deliveroo','ubereats'].includes(channel)&&soundPreferences.auto_print_enabled===true);
  }
  function autoPrintIncomingOrder(order){
    if(!PRINT_ENABLED||PAGE!=='pos'||document.hidden||!/Android/i.test(navigator.userAgent||'')||!order||!order.id||printing)return;
    if(!incomingPrintEnabled(order))return;
    const printed=printReservations();
    if(printed[order.id])return;
+   if(cashierBusy()){rememberDeferred(order.id);return;}
    if(typeof window.bechefaaPrintOrderPack!=='function')return;
    printing=true;
    // Reserve this launch before leaving the page for Epson; other orders remain pending.
@@ -211,9 +228,11 @@ def register_order_notifications_phase33(app):
      const ts=Number(order.updated_at||order.created_at||0);
      return !printed[order.id]&&incomingPrintEnabled(order)
        &&String(order.status||'').trim()==='À préparer'
-       &&ts>0&&now>=ts&&now-ts<10*60*1000;
+       &&(Boolean(deferred[order.id]&&now-deferred[order.id]<2*60*60*1000)
+         ||(ts>0&&now-ts>=-60000&&now-ts<10*60*1000));
    }).sort((a,b)=>Number(a.num)-Number(b.num));
    if(!candidates.length)return;
+   if(cashierBusy()){for(const order of candidates)rememberDeferred(order.id);return;}
    printTimer=setTimeout(()=>{
      printTimer=null;
      for(const order of candidates){
@@ -232,7 +251,7 @@ def register_order_notifications_phase33(app):
    const known=simulation?{}:seen;
    const wasInitialized=simulation?false:initialized;
    const active=(orders||[]).filter(o=>o.id&&['À préparer','En préparation','Prête','Terminée'].includes(String(o.status||'').trim()));
-   const eligible=PAGE==='pos'?active.filter(o=>String(o.sales_channel||'').toUpperCase()==='SITE'||notificationChannel(o)==='ubereats'):active.filter(o=>String(o.status||'').trim()==='À préparer');
+   const eligible=PAGE==='pos'?active.filter(o=>['site','ubereats'].includes(notificationChannel(o))):active.filter(o=>String(o.status||'').trim()==='À préparer');
    const fresh=[];
    for(const order of eligible){
      if(known[order.id])continue;

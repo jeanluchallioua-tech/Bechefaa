@@ -14,6 +14,9 @@ from clean_caisse.order_price_guard_phase26 import _canonical_price, _catalog_pr
 from clean_caisse.site_coupons_phase6 import apply_coupon_to_order, quote_coupon
 
 
+from .site_paid_email import valid_receipt_email
+
+
 def _digits(value):
     return "".join(ch for ch in str(value or "") if ch.isdigit())
 
@@ -72,8 +75,8 @@ def map_site_order_payload(payload):
         return None, "Nom et prénom client obligatoires"
     if len(_digits(customer["phone"])) < 10:
         return None, "Téléphone client invalide"
-    if customer["email"] and not re.match(r"^[^\s@]+@[^\s@]+\.[^\s@]+$", customer["email"]):
-        return None, "Email client invalide"
+    if not valid_receipt_email(customer["email"]):
+        return None, "Indiquez un e-mail valide pour recevoir votre confirmation"
 
     if mode == "LIVRAISON":
         if not customer["address"] or not customer["city"]:

@@ -158,19 +158,15 @@ function historyIdentity(o){
     deliveryAddress.style.cssText='display:none;margin:8px 0;font-size:17px;line-height:1.45;font-weight:700;color:#111827;white-space:pre-line';
     title.insertAdjacentElement('afterend',deliveryAddress);
     function showDeliveryAddress(o){
-      const delivery=[o.source,o.ticket_type,o.service_mode].some(v=>/livraison|delivery/i.test(String(v||'')));
       const details=o.delivery_details||{};
-      const code=details.door_intercom||o.door_intercom;
-      const floor=details.floor||o.floor;
-      const instructions=details.instructions||o.instructions;
-      const text=delivery?[
+      const labels={door_intercom:'Code / Interph.',door_code:'Code porte',intercom:'Interphone',
+        building:'Bâtiment',entrance:'Entrée',floor:'Étage',apartment:'Appartement',
+        instructions:'Consignes',notes:'Informations client'};
+      const text=[
         o.address,[o.postal_code,o.city].filter(Boolean).join(' '),
-        o.phone?'Tél. : '+o.phone:'',
-        code?'Code / Interph. : '+code:'',
-        floor?'Étage : '+floor:'',
-        instructions?'Consignes : '+instructions:'',
-        details.notes?'Informations client : '+details.notes:''
-      ].filter(Boolean).join('\n'):'';
+        o.phone?'Tél. : '+o.phone:'',o.email?'E-mail : '+o.email:'',
+        ...Object.entries(labels).map(([key,label])=>(details[key]||o[key])?label+' : '+(details[key]||o[key]):'')
+      ].filter(Boolean).join('\n');
       deliveryAddress.textContent=text;deliveryAddress.style.display=text?'block':'none';
     }
     function restore(){moved.forEach(x=>{if(x.node&&x.card)x.card.appendChild(x.node)});moved=[]}
@@ -180,16 +176,34 @@ function historyIdentity(o){
     window.viewOrder=function(id){
       const o=(window.ORDERS||ORDERS||[]).find(x=>String(x.id)===String(id));if(!o)return;
       previewId=String(id);showDeliveryAddress(o);
-      fetch('/api/orders/'+encodeURIComponent(id),{cache:'no-store'}).then(async r=>{if(!r.ok)return;const d=await r.json();if(d.ok&&d.order&&previewId===String(id))showDeliveryAddress({...o,...d.order});}).catch(()=>{});
+      function renderDetails(order){
+        showDeliveryAddress(order);
+        const arr=order.items||[];
+        lines.innerHTML=arr.length?arr.map(i=>{
+          const options=i.options_text||(Array.isArray(i.options)?i.options.map(x=>typeof x==='string'?x:(x?.name||x?.label||'')).filter(Boolean).join(' • '):'');
+          return '<div class="history-clean-line"><div class="history-clean-line-top"><span>'+esc(i.qty+'× '+i.name)+'</span><span>'+euro(Number(i.unit_price||0)*Number(i.qty||0))+'</span></div>'+(options?'<div class="history-clean-opt">'+esc(options)+'</div>':'')+'</div>';
+        }).join(''):'<div class="history-clean-empty">Aucun article</div>';
+        total.textContent=euro(order.total);
+      }
+      fetch('/api/orders/'+encodeURIComponent(id),{cache:'no-store'}).then(async r=>{if(!r.ok)return;const d=await r.json();if(d.ok&&d.order&&previewId===String(id))renderDetails({...o,...d.order});}).catch(()=>{});
       restore();actions.innerHTML='';
       title.textContent=(typeof historyIdentity==='function'?historyIdentity(o):String(o.customer_name||'Commande'));
       sub.textContent=[dt(o.created_at),o.status,o.table_number?'Salle':o.ticket_type,channelLabel(o)].filter(Boolean).join(' · ');
-      const arr=o.items||[];
-      lines.innerHTML=arr.length?arr.map(i=>'<div class="history-clean-line"><div class="history-clean-line-top"><span>'+esc(i.qty+'× '+i.name)+'</span><span>'+euro(Number(i.unit_price||0)*Number(i.qty||0))+'</span></div>'+(i.options_text?'<div class="history-clean-opt">'+esc(i.options_text)+'</div>':'')+'</div>').join(''):'<div class="history-clean-empty">Aucun article</div>';
-      total.textContent=euro(o.total);
+      renderDetails(o);
       const mod=document.createElement('button');mod.type='button';mod.className='history-clean-modify';mod.textContent='Modifier';mod.onclick=function(){close();if(typeof editOrder==='function')editOrder(id)};actions.appendChild(mod);
       const clientTicket=document.createElement('button');clientTicket.type='button';clientTicket.className='history-clean-print-client';clientTicket.textContent='Ticket client';clientTicket.onclick=function(){if(typeof window.bechefaaPrintClient==='function')window.bechefaaPrintClient(id);else window.location.href='/impression/client/'+encodeURIComponent(id)};actions.appendChild(clientTicket);
       const kitchenTicket=document.createElement('button');kitchenTicket.type='button';kitchenTicket.className='history-clean-print-kitchen';kitchenTicket.textContent='Ticket cuisine';kitchenTicket.onclick=function(){if(typeof window.bechefaaPrintKitchen==='function')window.bechefaaPrintKitchen(id);else window.location.href='/impression/cuisine/'+encodeURIComponent(id)};actions.appendChild(kitchenTicket);
+      const pack=document.createElement('button');pack.type='button';pack.className='history-clean-print-client';pack.textContent='Imprimer les 2 tickets';
+      pack.onclick=async function(){
+        if(pack.disabled)return;
+        pack.disabled=true;
+        try{
+          if(typeof window.bechefaaPrintOrderPack==='function')await window.bechefaaPrintOrderPack(id);
+          else window.location.href='/epson/print-order-pack/'+encodeURIComponent(id)+'?return_to=%2Fhistorique-modification';
+        }catch(e){pack.textContent='Réessayer les 2 tickets';pack.title=e.message||'Impression indisponible';}
+        finally{pack.disabled=false;}
+      };
+      actions.appendChild(pack);
       const card=[...document.querySelectorAll('#list .order')].find(c=>String(oid(c))===String(id));
       if(card){
         [...card.querySelectorAll(':scope > .p41-pay-btn,:scope > .p44-refund-action-btn')].forEach(node=>{moved.push({node,card});actions.appendChild(node)});

@@ -452,6 +452,8 @@ def register_edenred_prod_isolated_phase6(app, db=None, ensure_order_schema=None
                     "amount": mollie_data.get("amount"),
                 }
             else:
+                from .site_paid_email import queue_paid_site_receipt
+                queue_paid_site_receipt(db, order_id)
                 kitchen = _send_order_to_kitchen(app, order_id)
         except ValueError as exc:
             return jsonify({

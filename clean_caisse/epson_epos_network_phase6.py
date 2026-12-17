@@ -270,7 +270,10 @@ def enrich_order_delivery_contact(conn, order, row):
     """Resolve the same customer fields for the receipt and on-screen preview."""
     details=row.get('delivery_details')
     if isinstance(details,str):
-        details=json.loads(details)
+        try:
+            details=json.loads(details)
+        except ValueError:
+            details={}
     details=dict(details) if isinstance(details,dict) else {}
     profile=None
     if row.get('customer_id'):
@@ -290,7 +293,7 @@ def enrich_order_delivery_contact(conn, order, row):
             profile=matches[0]
     if profile:
         for key in ('door_intercom','floor','instructions','notes'):
-            if str(profile.get(key) or '').strip() and (key!='notes' or not str(details.get(key) or '').strip()):
+            if str(profile.get(key) or '').strip() and not str(details.get(key) or '').strip():
                 details[key]=str(profile[key]).strip()
         for key in ('phone','email'):
             if not str(order.get(key) or '').strip():

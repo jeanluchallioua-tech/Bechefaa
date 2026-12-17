@@ -23,7 +23,11 @@ def register_history_modifier(app, db, ensure_order_schema, order_payload):
                 for key in ("phone", "email", "address", "postal_code", "city"):
                     order[key] = row.get(key) or ""
                 from .epson_epos_network_phase6 import enrich_order_delivery_contact
-                enrich_order_delivery_contact(conn,order,row)
+                try:
+                    enrich_order_delivery_contact(conn, order, row)
+                except (ValueError, TypeError):
+                    # An invalid legacy snapshot must not hide this order.
+                    order["delivery_details"] = {}
                 response=jsonify({"ok": True, "order": order})
                 response.headers["Cache-Control"]="no-store"
                 return response

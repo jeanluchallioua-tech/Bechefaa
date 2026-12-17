@@ -1,3 +1,4 @@
 [
-  "*/5 * * * * /bin/bash -l -c 'cd \"$ROOT\" && python -m flask --app wsgi_caisse:app sync-deliveroo-hours'"
+  "*/5 * * * * /bin/bash -l -c 'cd \"$ROOT\" && python -m flask --app wsgi_caisse:app sync-deliveroo-hours'",
+  "* * * * * /bin/bash -l -c 'cd \"$ROOT\" && python -m clean_caisse.site_paid_email'"
 ]
