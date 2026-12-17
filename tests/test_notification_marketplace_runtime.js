@@ -35,7 +35,7 @@ async function runtime(page,prefs){
 function order(id,channel){return{id,sales_channel:channel,status:'À préparer',customer_name:'Test',ticket_type:'Livraison',created_at:Date.now(),updated_at:Date.now()};}
 (async()=>{
  const pctx={};vm.runInNewContext(policy,pctx);
- const prefs={pos_enabled:true,pos_volume:80,kitchen_enabled:true,kitchen_volume:60,deliveroo_enabled:true,deliveroo_volume:25,ubereats_enabled:true,ubereats_volume:50};
+ const prefs={pos_enabled:true,pos_volume:80,kitchen_enabled:true,kitchen_volume:60,deliveroo_enabled:true,deliveroo_volume:25,ubereats_enabled:true,ubereats_volume:50,auto_print_enabled:true};
  approx(pctx.notificationSoundPolicy(prefs,'pos','DELIVEROO').volume,.25);
  approx(pctx.notificationSoundPolicy(prefs,'kitchen','Livraison Uber Eats').volume,.6);
  approx(pctx.notificationSoundPolicy(prefs,'pos','SITE').volume,.8);
@@ -56,6 +56,20 @@ function order(id,channel){return{id,sales_channel:channel,status:'À préparer'
  withoutPrint.timers.filter(timer=>timer.delay===1200).at(-1).fn();
  await flush();
  assert.deepEqual(withoutPrint.prints,['site-print']);
+ const deferred=await runtime('pos',{...prefs,auto_print_enabled:false});
+ const siteOrder=order('site-deferred','SITE');
+ deferred.access.inspect([siteOrder]);
+ deferred.context.ORDER=[{name:'Burger'}];
+ deferred.timers.filter(timer=>timer.delay===1200).at(-1).fn();
+ await flush();
+ assert.deepEqual(deferred.prints,[]);
+ assert.equal(deferred.context.ORDER[0].name,'Burger');
+ deferred.context.ORDER=[];
+ siteOrder.updated_at=Date.now()-11*60*1000;
+ deferred.access.inspect([siteOrder]);
+ deferred.timers.filter(timer=>timer.delay===1200).at(-1).fn();
+ await flush();
+ assert.deepEqual(deferred.prints,['site-deferred']);
  const pos=await runtime('pos',prefs);
  pos.context.window.bechefaaNotifyDeliveroo();assert.equal(pos.oscillators,3);approx(Math.max(...pos.peaks),.25);
  pos.peaks.length=0;pos.context.window.bechefaaNotifyUberEats();assert.equal(pos.oscillators,6);approx(Math.max(...pos.peaks),.5);
