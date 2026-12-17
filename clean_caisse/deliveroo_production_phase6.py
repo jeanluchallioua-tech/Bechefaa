@@ -209,6 +209,13 @@ def register_deliveroo_production_phase6(app, db):
                         'events': [],
                     })
                     entry['new_notification_received'] |= row['event'] == 'order.new'
+                    body = row['payload'].get('body') if isinstance(row['payload'], dict) else None
+                    body = body if isinstance(body, dict) else {}
+                    order = body.get('order')
+                    order = order if isinstance(order, dict) else {}
+                    display_id = order.get('display_id') or body.get('display_id')
+                    if isinstance(display_id, (str, int)) and re.fullmatch(r'[A-Za-z0-9-]{1,16}', str(display_id)):
+                        entry['reference'] = str(display_id)
                     status, _ = order_status_and_log(row['payload'])
                     if status in ('accepted', 'confirmed'):
                         accepted_payloads[order_id] = row['payload']
