@@ -27,7 +27,7 @@ def register_order_notifications_phase33(app, db):
         cutoff = int(time.time() * 1000) - 2 * 60 * 60 * 1000
         with db() as conn:
             rows = conn.execute("""
-                SELECT id,num,customer_name,source,sales_channel,status,created_at,updated_at
+                SELECT id,num,customer_name,source,sales_channel,status,payment_status,created_at,updated_at
                 FROM caisse_orders
                 WHERE sales_channel IN ('SITE','UBER_EATS')
                   AND status IN ('À préparer','En préparation','Prête')
@@ -198,7 +198,7 @@ def register_order_notifications_phase33(app, db):
  }
 
  const INCOMING_PRINT_KEY='bechefaa_site_prints_v2';
- let printing=false,printTimer=null;
+ let printing=false,directInFlight=false,printTimer=null;
  const SITE_ATTEMPT_KEY='bechefaa_site_print_attempt_v1';
  function readSiteAttempts(){
    try{
@@ -236,20 +236,38 @@ def register_order_notifications_phase33(app, db):
    const query=new URLSearchParams(window.location.search);
    if(query.get('site_print_order')&&query.get('epson')==='success')saveSiteAttempt(query.get('site_print_order'),null);
  }
- function launchIncomingPack(id, site, num){
+ function launchIncomingPack(id, site, num, autoPaidSite=false, onlyDirect=false){
    if(site)saveSiteAttempt(id,{id,num:num||readSiteAttempts().find(x=>x.id===id)?.num,at:Date.now()});
    if(typeof window.bechefaaPrintOrderPack!=='function'){
      if (site) updateSitePrintRecovery();
      return;
    }
    printing=true;
+   directInFlight=autoPaidSite;
    const printed=printReservations();
    printed[id]=Date.now();safeSet(INCOMING_PRINT_KEY,JSON.stringify(printed));
    // Invoke synchronously so a manual retry retains its user gesture.
    try{
-     Promise.resolve(window.bechefaaPrintOrderPack(id,{incomingSite:site})).catch(onError);
+     Promise.resolve(window.bechefaaPrintOrderPack(id,{incomingSite:site,autoPaidSite,onlyDirect})).then(result=>{
+       directInFlight=false;
+       if(result==='direct-unavailable'){
+         const reservations=printReservations();
+         delete reservations[id];safeSet(INCOMING_PRINT_KEY,JSON.stringify(reservations));
+         saveSiteAttempt(id,null);
+         rememberDeferred(id);
+         printing=false;
+         updateSitePrintRecovery();
+         return;
+       }
+       if(result!=='direct-confirmed')return;
+       saveSiteAttempt(id,null);
+       printing=false;
+       updateSitePrintRecovery();
+       poll();
+     },onError);
    }catch(_){onError();}
    function onError(){
+     directInFlight=false;
      const current=printReservations();
      if(!site){delete current[id];safeSet(INCOMING_PRINT_KEY,JSON.stringify(current));}
      printing=false;updateSitePrintRecovery();
@@ -281,13 +299,19 @@ def register_order_notifications_phase33(app, db):
    const channel=notificationChannel(order);
    return channel==='site'||(['deliveroo','ubereats'].includes(channel)&&soundPreferences.auto_print_enabled===true);
  }
+ function canPrintWhileBusy(order){
+   return notificationChannel(order)==='site'&&order.payment_status==='PAYÉE'
+     &&window.bechefaaSiteDirectPrintReady?.()===true;
+ }
  function autoPrintIncomingOrder(order){
    if(!PRINT_ENABLED||PAGE!=='pos'||document.hidden||!/Android/i.test(navigator.userAgent||'')||!order||!order.id||printing)return;
    if(!incomingPrintEnabled(order))return;
    const printed=printReservations();
    if(printed[order.id])return;
-   if(cashierBusy()){rememberDeferred(order.id);return;}
-   launchIncomingPack(order.id,notificationChannel(order)==='site',order.num);
+   const busy=cashierBusy();
+   if(busy&&!canPrintWhileBusy(order)){rememberDeferred(order.id);return;}
+   const site=notificationChannel(order)==='site';
+   launchIncomingPack(order.id,site,order.num,site&&order.payment_status==='PAYÉE',busy);
  }
 
  function queueIncomingPrints(orders){
@@ -303,7 +327,10 @@ def register_order_notifications_phase33(app, db):
          ||(ts>0&&now-ts>=-60000&&now-ts<10*60*1000));
    }).sort((a,b)=>Number(a.num)-Number(b.num));
    if(!candidates.length)return;
-   if(cashierBusy()){for(const order of candidates)rememberDeferred(order.id);return;}
+   if(cashierBusy()){
+     for(const order of candidates)if(!canPrintWhileBusy(order))rememberDeferred(order.id);
+     if(!candidates.some(canPrintWhileBusy))return;
+   }
    printTimer=setTimeout(()=>{
      printTimer=null;
      for(const order of candidates){
@@ -371,7 +398,7 @@ def register_order_notifications_phase33(app, db):
    // Rendering errors must not be reported as a lost server connection.
    if(orders){try{inspect(orders);}catch(e){console.error('Affichage des alertes impossible',e);}}
  }
- function resumeAlerts(){if(document.hidden)return;printing=false;retryUnlockIfAllowed();loadSoundSettings();poll();}
+ function resumeAlerts(){if(document.hidden)return;if(!directInFlight)printing=false;retryUnlockIfAllowed();loadSoundSettings();poll();}
  window.addEventListener('bechefaa:print-return',resumeAlerts);
  window.addEventListener('pageshow',resumeAlerts);
  document.addEventListener('visibilitychange',()=>{if(!document.hidden)resumeAlerts();});

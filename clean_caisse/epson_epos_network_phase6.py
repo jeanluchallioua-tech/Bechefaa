@@ -637,6 +637,82 @@ border-radius:8px;padding:7px 10px;font:700 11px Arial,sans-serif;box-shadow:0 2
    cfg=d;return d;
  }
 
+ const android=/Android/i.test(navigator.userAgent||'');
+ const directKey='bechefaa_site_epos_verified_v1';
+ const emptyEpos='<epos-print xmlns="http://www.epson-pos.com/schemas/2011/03/epos-print"/>';
+ function validDirectHost(host){
+   const parts=String(host||'').split('.');
+   if(parts.length!==4||!parts.every(p=>/^\d{1,3}$/.test(p)&&String(Number(p))===p&&Number(p)<=255))return false;
+   const [a,b]=parts.map(Number);
+   return a===10||(a===172&&b>=16&&b<=31)||(a===192&&b===168);
+ }
+ function directConfigKey(c){return c.host+'|'+(c.device_id||'local_printer');}
+ function verifiedPort(c){
+   if(!c||!validDirectHost(c.host))return null;
+   try{
+     const saved=JSON.parse(localStorage.getItem(directKey)||'null');
+     if(saved?.printer===directConfigKey(c)&&[443,8143].includes(saved.port))return saved.port;
+   }catch(_){}
+   return null;
+ }
+ async function sendDirect(c, port, xml){
+   const url='https://'+c.host+(port===443?'':':'+port)+'/cgi-bin/epos/service.cgi?devid='+encodeURIComponent(c.device_id||'local_printer')+'&timeout=7000';
+   const soap='<?xml version="1.0" encoding="UTF-8"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body>'+xml+'</s:Body></s:Envelope>';
+   const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),9000);
+   try{
+     const r=await nativeFetch(url,{method:'POST',mode:'cors',credentials:'omit',cache:'no-store',
+       redirect:'error',headers:{'Content-Type':'text/xml; charset=utf-8','SOAPAction':''},
+       body:soap,signal:controller.signal});
+     if(!r.ok)throw Error('Epson HTTP '+r.status);
+     const doc=new DOMParser().parseFromString(await r.text(),'application/xml');
+     const answer=doc.getElementsByTagNameNS('http://www.epson-pos.com/schemas/2011/03/epos-print','response')[0];
+     if(!answer||!['true','1'].includes(answer.getAttribute('success')))throw Error('Epson : réponse non confirmée');
+   }finally{clearTimeout(timer);}
+ }
+ function installDirectSetup(c, retry=false){
+   if(!android||window.location.pathname!=='/pos')return;
+   if(verifiedPort(c)&&!retry){status('ok','Epson : impression directe activée');return;}
+   if(!validDirectHost(c.host)||document.querySelector?.('#bechefaa-site-epos-test'))return;
+   const button=document.createElement('button');
+   button.id='bechefaa-site-epos-test';
+   button.type='button';
+   button.textContent='Tester l’impression auto du site';
+   button.style.cssText='position:fixed;right:12px;bottom:40px;z-index:99998;padding:8px 10px;border:0;border-radius:8px;background:#1f2937;color:white;font:700 12px Arial;cursor:pointer';
+   button.onclick=async()=>{
+     button.disabled=true;
+     status('work','Epson : connexion directe en cours (sans ticket)…');
+     try{
+       let port=null;
+       for(const candidate of [443,8143]){
+         try{await sendDirect(c,candidate,emptyEpos);port=candidate;break;}catch(_){}
+       }
+       if(!port)throw Error('Imprimante inaccessible en HTTPS');
+       localStorage.setItem(directKey,JSON.stringify({printer:directConfigKey(c),port}));
+       if(!verifiedPort(c))throw Error('Réglage non mémorisé sur la tablette');
+       status('ok','Epson : impression directe activée pour le site');
+       button.remove();
+     }catch(_){
+       status('err','Epson : connexion directe indisponible • méthode habituelle conservée');
+       button.disabled=false;
+     }
+   };
+   document.body.appendChild(button);
+ }
+ async function printSiteDirect(orderId, port){
+   status('work','Epson : impression directe cuisine + client…');
+   const r=await nativeFetch('/api/epson/order-pack-xml/'+encodeURIComponent(orderId),{cache:'no-store'});
+   if(!r.ok)throw Error('Tickets cuisine/client introuvables');
+   try{
+     await sendDirect(cfg,port,await r.text());
+   }catch(error){
+     status('err','Epson : envoi direct non confirmé');
+     installDirectSetup(cfg,true);
+     throw error;
+   }
+   status('ok','Epson : cuisine + client transmis');
+   return 'direct-confirmed';
+ }
+
  async function openPrintAssistant(xml,label,orderId){
    const assistantUrl='tmprintassistant://tmprintassistant.epson.com/print?'
      +'ver=1'
@@ -668,7 +744,12 @@ border-radius:8px;padding:7px 10px;font:700 11px Arial,sans-serif;box-shadow:0 2
 
  async function printOrderPack(orderId, options){
    if(!orderId)return true;
-   if(/Android/i.test(navigator.userAgent||''))return printNavigation('order-pack',orderId,null,options?.incomingSite===true);
+   if(android){
+     const port=options?.autoPaidSite===true?verifiedPort(cfg):null;
+     if(port)return printSiteDirect(orderId,port);
+     if(options?.onlyDirect===true)return 'direct-unavailable';
+     return printNavigation('order-pack',orderId,null,options?.incomingSite===true);
+   }
    status('work','Epson : préparation cuisine + client…');
    const xr=await nativeFetch('/api/epson/order-pack-xml/'+encodeURIComponent(orderId),{cache:'no-store'});
    if(!xr.ok)throw new Error('Tickets cuisine/client introuvables');
@@ -698,6 +779,7 @@ border-radius:8px;padding:7px 10px;font:700 11px Arial,sans-serif;box-shadow:0 2
  }
 
  window.bechefaaPrintOrderPack=printOrderPack;
+ window.bechefaaSiteDirectPrintReady=()=>android&&Boolean(verifiedPort(cfg));
 
  async function printKitchen(orderId){
    if(!orderId)return true;
@@ -758,6 +840,7 @@ border-radius:8px;padding:7px 10px;font:700 11px Arial,sans-serif;box-shadow:0 2
    try{
      const c=await getConfig();
      status('ok','Epson TM-m30II • '+c.host);
+     installDirectSetup(c);
    }catch(e){
      status('err','Epson : configuration indisponible');
    }
@@ -809,7 +892,9 @@ border-radius:8px;padding:7px 10px;font:700 11px Arial,sans-serif;box-shadow:0 2
    status('ok','Epson : impression terminée • retour à la caisse');
  }
  if(new URLSearchParams(window.location.search).get('epson')==='error')status('err','Epson : impression non confirmée. Vérifiez l’imprimante avant de relancer.');
- else if(new URLSearchParams(window.location.search).get('epson')!=='success')testConnection();
+ if(new URLSearchParams(window.location.search).has('epson')){
+   getConfig().then(c=>{if(!verifiedPort(c))installDirectSetup(c);}).catch(()=>{});
+ }else testConnection();
 })();
 </script>'''
         html = html.replace("</body>", addon + "</body>")

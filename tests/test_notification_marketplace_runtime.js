@@ -47,11 +47,23 @@ function order(id,channel){return{id,sales_channel:channel,status:'À préparer'
  assert.equal(new Set(channels.map(channel=>JSON.stringify(pctx.notificationSoundPattern('pos',channel)))).size,3);
  assert.equal(pctx.notificationSoundPolicy(prefs,'pos','RESTO').enabled,false);
  assert.equal(pctx.notificationSoundPolicy({...prefs,pos_enabled:false},'pos','DELIVEROO').enabled,true);
- const live = await runtime('pos', {...prefs, auto_print_enabled:false}, [order('site-live','SITE')]);
+ const live = await runtime('pos', {...prefs, auto_print_enabled:false},
+   [{...order('site-live','SITE'),payment_status:'PAYÉE'}]);
+ let paidOptions;
+ live.context.window.bechefaaPrintOrderPack=(id,options)=>{
+   live.prints.push(id);paidOptions=options;return Promise.resolve('direct-confirmed');
+ };
+ live.context.ORDER=[{name:'Burger'}];
+ live.context.window.bechefaaSiteDirectPrintReady=()=>true;
  assert.ok(live.calls.some(x=>x.url==='/api/pos/incoming-orders'));
  assert.match(find(live.body,'phase6-site-order-notice').textContent,/NOUVELLE COMMANDE SITE/);
  live.timers.find(timer=>timer.delay===1200).fn();
  assert.deepEqual(live.prints,['site-live']);
+ assert.equal(paidOptions.autoPaidSite,true);
+ assert.equal(paidOptions.onlyDirect,true);
+ assert.equal(live.context.ORDER[0].name,'Burger');
+ await flush();
+ assert.equal(find(live.body,'bechefaa-site-print-recovery'),null,'a confirmed direct print does not require a retry');
  const withoutPrint=await runtime('pos',{...prefs,auto_print_enabled:false});
  withoutPrint.access.inspect([order('uber-no-print','UBER_EATS')]);
  withoutPrint.context.window.bechefaaPrintIncomingDeliveroo([order('roo-no-print','DELIVEROO')]);
