@@ -180,6 +180,60 @@ def register_order_notifications_phase33(app):
 
  const INCOMING_PRINT_KEY='bechefaa_site_prints_v2';
  let printing=false,printTimer=null;
+ const SITE_ATTEMPT_KEY='bechefaa_site_print_attempt_v1';
+ function readSiteAttempts(){
+   try{
+     const list=JSON.parse(sessionStorage.getItem(SITE_ATTEMPT_KEY)||'[]');
+     return Array.isArray(list)?list.filter(x=>x?.id&&Date.now()-x.at<2*60*60*1000):[];
+   }catch(_){return []}
+ }
+ function saveSiteAttempt(id, value){
+   const list=readSiteAttempts().filter(x=>x.id!==id);
+   if(value)list.push(value);
+   try{sessionStorage.setItem(SITE_ATTEMPT_KEY,JSON.stringify(list.slice(-20)))}catch(_){}
+ }
+ function updateSitePrintRecovery(){
+   if(!PRINT_ENABLED||PAGE!=='pos')return;
+   const attempt=readSiteAttempts()[0];
+   let box=document.getElementById('bechefaa-site-print-recovery');
+   const show=attempt&&attempt.id&&Date.now()-attempt.at<2*60*60*1000&&!printing;
+   if(!show){if(box)box.hidden=true;return;}
+   if(!box){
+     box=document.createElement('button');box.type='button';box.id='bechefaa-site-print-recovery';
+     box.style.cssText='position:fixed;right:12px;bottom:78px;max-width:90vw;z-index:2147482999;padding:12px;background:#ffe79e;color:#111;border:1px solid #886100;border-radius:8px;font-weight:bold';
+     box.onclick=()=>{
+       const current=readSiteAttempts()[0];
+       if(!current||printing)return;
+       if(cashierBusy()){box.textContent='Terminez le panier avant de relancer les tickets';return;}
+       if(!window.confirm('Les deux tickets sont-ils toujours manquants ?'))return;
+       launchIncomingPack(current.id,true,current.num);
+     };
+     document.body.appendChild(box);
+   }
+   box.hidden=false;
+   box.textContent='Impression site non confirmée — Relancer les 2 tickets'+(attempt.num?' #'+attempt.num:'');
+ }
+ if(PRINT_ENABLED&&PAGE==='pos'){
+   const query=new URLSearchParams(window.location.search);
+   if(query.get('site_print_order')&&query.get('epson')==='success')saveSiteAttempt(query.get('site_print_order'),null);
+ }
+ function launchIncomingPack(id, site, num){
+   if(typeof window.bechefaaPrintOrderPack!=='function')return;
+   printing=true;
+   if(site)saveSiteAttempt(id,{id,num:num||readSiteAttempts().find(x=>x.id===id)?.num,at:Date.now()});
+   const printed=printReservations();
+   printed[id]=Date.now();safeSet(INCOMING_PRINT_KEY,JSON.stringify(printed));
+   // Invoke synchronously so a manual retry retains its user gesture.
+   try{
+     Promise.resolve(window.bechefaaPrintOrderPack(id,{incomingSite:site})).catch(onError);
+   }catch(_){onError();}
+   function onError(){
+     const current=printReservations();
+     if(!site){delete current[id];safeSet(INCOMING_PRINT_KEY,JSON.stringify(current));}
+     printing=false;updateSitePrintRecovery();
+     const el=ensureSiteNotice();if(el){el.textContent='Impression impossible — commande conservée';el.classList.add('show');}
+   }
+ }
  const DEFERRED_KEY='bechefaa_deferred_incoming_v2';
  let deferred={};
  try{deferred=JSON.parse(sessionStorage.getItem(DEFERRED_KEY)||'{}')||{}}catch(_){}
@@ -192,7 +246,8 @@ def register_order_notifications_phase33(app):
  function cashierBusy(){
    return (typeof ORDER!=='undefined'&&Array.isArray(ORDER)&&ORDER.length>0)
      || (typeof SAVE_IN_FLIGHT!=='undefined'&&!!SAVE_IN_FLIGHT)
-     || (typeof LAST_SAVED_ORDER!=='undefined'&&!!LAST_SAVED_ORDER?.id)
+     || (typeof LAST_SAVED_ORDER!=='undefined'&&!!LAST_SAVED_ORDER?.id
+         && !['À préparer','En préparation','Prête','Terminée','Annulée'].includes(LAST_SAVED_ORDER.status))
      || !!window.bechefaaPendingEdit?.isEditing()
      || !!document.querySelector?.('.pos-final-options-overlay.open');
  }
@@ -210,24 +265,18 @@ def register_order_notifications_phase33(app):
    const printed=printReservations();
    if(printed[order.id])return;
    if(cashierBusy()){rememberDeferred(order.id);return;}
-   if(typeof window.bechefaaPrintOrderPack!=='function')return;
-   printing=true;
-   // Reserve this launch before leaving the page for Epson; other orders remain pending.
-   printed[order.id]=Date.now();safeSet(INCOMING_PRINT_KEY,JSON.stringify(printed));
-   Promise.resolve().then(()=>window.bechefaaPrintOrderPack(order.id)).catch(()=>{
-     const current=printReservations();
-     delete current[order.id];safeSet(INCOMING_PRINT_KEY,JSON.stringify(current));printing=false;
-     const el=ensureSiteNotice();if(el){el.textContent='Impression impossible — commande conservée';el.classList.add('show');}
-   });
+   launchIncomingPack(order.id,notificationChannel(order)==='site',order.num);
  }
 
  function queueIncomingPrints(orders){
    if(!PRINT_ENABLED||PAGE!=='pos'||document.hidden||printing||printTimer)return;
+   updateSitePrintRecovery();
    const now=Date.now(),printed=printReservations();
    const candidates=orders.filter(order=>{
      const ts=Number(order.updated_at||order.created_at||0);
      return !printed[order.id]&&incomingPrintEnabled(order)
-       &&String(order.status||'').trim()==='À préparer'
+       &&(String(order.status||'').trim()==='À préparer'
+         ||(notificationChannel(order)==='site'&&String(order.status||'').trim()==='En préparation'))
        &&(Boolean(deferred[order.id]&&now-deferred[order.id]<2*60*60*1000)
          ||(ts>0&&now-ts>=-60000&&now-ts<10*60*1000));
    }).sort((a,b)=>Number(a.num)-Number(b.num));

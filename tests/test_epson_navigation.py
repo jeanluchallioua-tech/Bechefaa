@@ -26,11 +26,21 @@ class EpsonNavigationTests(unittest.TestCase):
         self.assertNotIn('setTimeout',html)
         self.assertIn('leftForAssistant&&!document.hidden',html)
 
+    def test_site_pair_return_reports_the_same_order(self):
+        with self.app.test_request_context('/epson/print-order-pack/site-42', headers=ANDROID):
+            html = _assistant_launch_html('<epos-print/>', site_order_id='site-42').get_data(as_text=True)
+        url = re.search(r"window.location.href='([^']+)'", html).group(1)
+        query = parse_qs(urlsplit(url).query)
+        for key in ('success', 'error'):
+            self.assertEqual(parse_qs(urlsplit(query[key][0]).query),
+                             {'epson': [key], 'site_print_order': ['site-42']})
+        self.assertIn('epson=pending&amp;site_print_order=site-42', html)
+
     def test_return_path_cannot_redirect_outside_pos_or_history(self):
         with self.app.test_request_context('/epson/print-client/id?return_to=https://other.example',headers=ANDROID):
             html=_assistant_launch_html('<epos-print/>').get_data(as_text=True)
         self.assertNotIn('other.example',html)
-        self.assertIn("replace('/pos')",html)
+        self.assertIn('replace("/pos")',html)
 
     def test_android_preview_print_button_uses_existing_epson_route_without_autoprint(self):
         with self.app.test_client() as client:

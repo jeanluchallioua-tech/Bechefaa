@@ -22,13 +22,13 @@ async function runtime(page,prefs){
   createGain(){return{gain:{setValueAtTime(){},exponentialRampToValueAtTime(value){peaks.push(value);}},connect(){}};}
  }
  const storage=()=>{const data=new Map();return{getItem:k=>data.get(k)||null,setItem:(k,v)=>data.set(k,String(v)),removeItem:k=>data.delete(k)}};
- const context={console,Date,AbortController,Promise,localStorage:storage(),sessionStorage:storage(),navigator:{userAgent:'Android',userActivation:{hasBeenActive:true}},
+ const context={console,Date,URLSearchParams,AbortController,Promise,localStorage:storage(),sessionStorage:storage(),navigator:{userAgent:'Android',userActivation:{hasBeenActive:true}},
  document:{body,hidden:false,getElementById:id=>find(body,id),createElement:tag=>new Element(tag),addEventListener(){}},
- window:{AudioContext:Audio,addEventListener(){},bechefaaPrintOrderPack:id=>{prints.push(id);return Promise.resolve();}},
+ window:{location:{search:""},confirm:()=>true,AudioContext:Audio,addEventListener(){},bechefaaPrintOrderPack:id=>{prints.push(id);return Promise.resolve();}},
  setTimeout:(fn,delay)=>{const timer={fn,delay};timers.push(timer);return timer;},clearTimeout(){},setInterval(){},
  fetch:async(url,options)=>{calls.push({url,options});return{ok:true,json:async()=>url==='/api/notification-settings'?{ok:true,...prefs}:{ok:true,orders:[]}};}};
  const code=raw.replace('__SOUND_POLICY__',policy).replace('__PAGE__',page).replace('__PRINT_ENABLED__',page==='pos'?'true':'false').replace('__TEST_MODE__','false')
-  .replace('\n})();','\nwindow.testAccess={inspect,loadSoundSettings,unlock,resumeAlerts};\n})();');
+  .replace('\n})();','\nwindow.testAccess={inspect,loadSoundSettings,unlock,resumeAlerts,updateSitePrintRecovery};\n})();');
  vm.runInNewContext(code,context);await flush();await context.window.testAccess.unlock(false);
  return{context,body,cart,calls,peaks,prints,timers,get oscillators(){return oscillators;},access:context.window.testAccess};
 }
@@ -70,6 +70,23 @@ function order(id,channel){return{id,sales_channel:channel,status:'À préparer'
  deferred.timers.filter(timer=>timer.delay===1200).at(-1).fn();
  await flush();
  assert.deepEqual(deferred.prints,['site-deferred']);
+ const onPrep=await runtime('pos',{...prefs,auto_print_enabled:false});
+ const started={...order('site-in-prep','SITE'),status:'En préparation'};
+ let tracked;
+ onPrep.context.window.bechefaaPrintOrderPack=(id,options)=>{onPrep.prints.push(id);tracked=options;return Promise.reject(Error('Epson unavailable'));};
+ onPrep.context.LAST_SAVED_ORDER={id:'old-local',status:'Terminée'};
+ onPrep.access.inspect([started]);
+ onPrep.timers.filter(timer=>timer.delay===1200).at(-1).fn();
+ await flush();
+ assert.deepEqual(onPrep.prints,['site-in-prep']);
+ assert.equal(tracked.incomingSite,true);
+ const retry=find(onPrep.body,'bechefaa-site-print-recovery');
+ assert.match(retry.textContent,/Relancer les 2 tickets/);
+ onPrep.context.ORDER=[{name:'Burger'}];retry.onclick();
+ assert.equal(onPrep.prints.length,1,'retry must protect the order being entered');
+ onPrep.context.ORDER=[];retry.onclick();
+ assert.equal(onPrep.prints.length,2,'cashier retry launches the same order');
+ await flush();
  const pos=await runtime('pos',prefs);
  pos.context.window.bechefaaNotifyDeliveroo();assert.equal(pos.oscillators,3);approx(Math.max(...pos.peaks),.25);
  pos.peaks.length=0;pos.context.window.bechefaaNotifyUberEats();assert.equal(pos.oscillators,6);approx(Math.max(...pos.peaks),.5);

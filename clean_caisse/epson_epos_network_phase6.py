@@ -11,6 +11,7 @@ Configuration actuelle restaurant:
 """
 import base64
 import json
+from html import escape as escape_html
 import re
 import textwrap
 from pathlib import Path
@@ -22,7 +23,7 @@ from urllib.parse import quote
 
 from PIL import Image, ImageDraw, ImageFont
 
-from flask import Response, jsonify, request
+from flask import Response, jsonify, request, redirect
 
 
 DEFAULT_HOST = "192.168.10.112"
@@ -231,17 +232,19 @@ def _expense_note_xml(order, identity=None, persons=1):
     return "".join(parts)
 
 
-def _assistant_launch_html(xml, title="Epson"):
+def _assistant_launch_html(xml, title="Epson", site_order_id=None):
     return_to=request.args.get('return_to','/pos')
     if return_to not in ('/pos','/historique-modification'):return_to='/pos'
+    order_query = "&site_print_order=" + quote(str(site_order_id), safe="") if site_order_id else ""
+    back_url = return_to + ("?epson=pending" + order_query if site_order_id else "")
     assistant_url = (
         "tmprintassistant://tmprintassistant.epson.com/print?"
         "ver=1"
         "&data-type=eposprintxml"
         "&data=" + quote(xml, safe="")
         + "&timeout=30000"
-        + "&success=" + quote(request.url_root.rstrip("/") + return_to + "?epson=success", safe="")
-        + "&error=" + quote(request.url_root.rstrip("/") + return_to + "?epson=error", safe="")
+        + "&success=" + quote(request.url_root.rstrip("/") + return_to + "?epson=success" + order_query, safe="")
+        + "&error=" + quote(request.url_root.rstrip("/") + return_to + "?epson=error" + order_query, safe="")
         + "&error-dialog=yes"
     )
     if 'Android' in request.headers.get('User-Agent',''):
@@ -254,11 +257,11 @@ def _assistant_launch_html(xml, title="Epson"):
 .box{{max-width:520px;margin:60px auto;background:#1f2937;border-radius:16px;padding:24px}}
 button{{padding:12px 18px;border:0;border-radius:9px;font-weight:800}}</style>
 </head><body><div class="box"><h2>{title}</h2><p>Ouverture de TM Print Assistant…</p>
-<button onclick="launch()">Ouvrir Epson</button><p><a href="/pos" style="color:white">Revenir à la caisse</a></p></div>
+<button onclick="launch()">Ouvrir Epson</button><p><a href="{escape_html(back_url, quote=True)}" style="color:white">Revenir à la caisse</a></p></div>
 <script>
 let launchedAt=0,leftForAssistant=false;
 function launch(){{launchedAt=Date.now();window.location.href='{safe_url}';}}
-function returnToPos(){{if(launchedAt&&leftForAssistant&&!document.hidden)window.location.replace('{return_to}');}}
+function returnToPos(){{if(launchedAt&&leftForAssistant&&!document.hidden)window.location.replace({json.dumps(back_url)});}}
 window.addEventListener('focus',returnToPos);
 document.addEventListener('visibilitychange',()=>{{if(document.hidden&&launchedAt)leftForAssistant=true;else returnToPos();}});
 window.addEventListener('load',launch);
@@ -458,14 +461,19 @@ img{{width:330px;height:auto;display:block}}h2{{font-size:18px}}
 
     @app.get("/epson/print-order-pack/<order_id>")
     def epson_print_order_pack_navigation_phase6(order_id):
+        site_order_id = order_id if request.args.get("incoming_site") == "1" else None
         try:
             with db() as conn:
                 order = _load_print_order(conn, order_id)
                 if not order:
+                    if site_order_id:
+                        return redirect("/pos?epson=error&site_print_order=" + quote(site_order_id, safe=""), code=303)
                     return "Commande introuvable", 404
                 identity = _load_identity(conn)
-            return _assistant_launch_html(_combined_xml(order, identity), "Cuisine + client")
+            return _assistant_launch_html(_combined_xml(order, identity), "Cuisine + client", site_order_id)
         except Exception as exc:
+            if site_order_id:
+                return redirect("/pos?epson=error&site_print_order=" + quote(site_order_id, safe=""), code=303)
             return "Impression Epson impossible : " + str(exc), 500
 
     @app.get("/epson/print-expense-note/<order_id>")
@@ -658,9 +666,9 @@ border-radius:8px;padding:7px 10px;font:700 11px Arial,sans-serif;box-shadow:0 2
    return true;
  }
 
- async function printOrderPack(orderId){
+ async function printOrderPack(orderId, options){
    if(!orderId)return true;
-   if(/Android/i.test(navigator.userAgent||''))return printNavigation('order-pack',orderId);
+   if(/Android/i.test(navigator.userAgent||''))return printNavigation('order-pack',orderId,null,options?.incomingSite===true);
    status('work','Epson : préparation cuisine + client…');
    const xr=await nativeFetch('/api/epson/order-pack-xml/'+encodeURIComponent(orderId),{cache:'no-store'});
    if(!xr.ok)throw new Error('Tickets cuisine/client introuvables');
@@ -755,10 +763,11 @@ border-radius:8px;padding:7px 10px;font:700 11px Arial,sans-serif;box-shadow:0 2
    }
  }
 
- function printNavigation(kind,orderId,persons){
+ function printNavigation(kind,orderId,persons,incomingSite=false){
    const returnTo=window.location.pathname==='/historique-modification'?'/historique-modification':'/pos';
    let path='/epson/print-'+kind+'/'+encodeURIComponent(orderId)+'?return_to='+encodeURIComponent(returnTo);
    if(persons)path+='&persons='+encodeURIComponent(persons);
+   if(incomingSite)path+='&incoming_site=1';
    status('work','Epson : ouverture de l’impression…');
    epsonDiag('print-navigation-'+kind);
    window.location.href=path;
