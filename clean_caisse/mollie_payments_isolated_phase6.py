@@ -7,10 +7,13 @@ Aucune clé n'est stockée dans le dépôt. La variable MOLLIE_API_KEY est fourn
 par Clever Cloud. Le parcours SITE n'est activé que si
 BECHEFAA_MOLLIE_SITE_ENABLED vaut 1/true/yes/on.
 """
+import hmac
 import json
 import os
+import secrets
 import time
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from urllib.parse import urlsplit, urlunsplit, parse_qsl, urlencode
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
@@ -97,16 +100,18 @@ def _checkout_url(payment):
     return str(checkout.get("href") or "") if isinstance(checkout, dict) else ""
 
 
-def _payment_order_id(payment):
+def _payment_metadata(payment):
     metadata = payment.get("metadata") if isinstance(payment, dict) else None
     if isinstance(metadata, str):
         try:
             metadata = json.loads(metadata)
         except Exception:
             metadata = {}
-    if not isinstance(metadata, dict):
-        return ""
-    return str(metadata.get("order_id") or "").strip()
+    return metadata if isinstance(metadata, dict) else {}
+
+
+def _payment_order_id(payment):
+    return str(_payment_metadata(payment).get("order_id") or "").strip()
 
 
 def _existing_paid_total(conn, order_id):
@@ -148,7 +153,8 @@ def _apply_paid_payment(conn, ensure_order_schema, payment):
             "order_id": order_id,
             "transaction_id": existing["id"],
             "duplicate": True,
-            "payment_status": "PAYÉE",
+            "payment_status": ("PAYÉE" if _existing_paid_total(conn, order_id) >= _money(row["total"])
+                               else "PARTIELLEMENT PAYÉE"),
         }
 
     amount_obj = payment.get("amount") if isinstance(payment.get("amount"), dict) else {}
@@ -375,7 +381,54 @@ def _send_paid_order_to_kitchen(app, order_id):
     }
 
 
-def _finalize_payment(app, db, ensure_order_schema, payment_id, *, test_mode=False):
+def _receipt_return_url(url, **values):
+    parts = urlsplit(url)
+    query = [(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True)
+             if k not in values]
+    return urlunsplit((parts.scheme, parts.netloc, parts.path,
+                       urlencode(query + list(values.items())), parts.fragment))
+
+
+def _receipt_access(payment, token):
+    saved = _payment_metadata(payment).get("receipt_token")
+    return (isinstance(token, str) and isinstance(saved, str)
+            and len(token) == len(saved) == 43 and token.isascii()
+            and hmac.compare_digest(token, saved))
+
+
+def _receipt_request_token():
+    payload = request.get_json(silent=True)
+    return payload.get("receipt_token") if isinstance(payload, dict) else None
+
+
+def _paid_site_receipt(db, order_id):
+    # Allowlist the payload: no contact details, delivery instructions or identifiers.
+    with db() as conn:
+        order = conn.execute("""
+            SELECT num,source,total,discount_amount
+            FROM caisse_orders
+            WHERE id=%s AND sales_channel='SITE' AND payment_status='PAYÉE'
+              AND status IN ('À préparer','En préparation','Prête','En livraison','Terminée')
+        """, (order_id,)).fetchone()
+        if not order:
+            return None
+        rows = conn.execute("""
+            SELECT name,qty,options_text FROM caisse_order_items
+            WHERE order_id=%s ORDER BY position,id
+        """, (order_id,)).fetchall()
+    if not rows:
+        return None
+    return {
+        "num": order["num"],
+        "total": float(order["total"]),
+        "discount": float(order["discount_amount"] or 0),
+        "mode": "Livraison" if order["source"] in ("LIVRAISON", "DELIVERY") else "À emporter",
+        "items": [{"name": row["name"], "qty": int(row["qty"]),
+                   "options": row["options_text"] or ""} for row in rows],
+    }
+
+
+def _finalize_payment(app, db, ensure_order_schema, payment_id, *, test_mode=False, receipt_token=None):
     """Relit Mollie, comptabilise si payé, puis envoie la commande en cuisine."""
     key = _mollie_test_key() if test_mode else _mollie_key()
     payment = _mollie_request("GET", "/payments/" + str(payment_id), api_key=key)
@@ -390,9 +443,21 @@ def _finalize_payment(app, db, ensure_order_schema, payment_id, *, test_mode=Fal
         with db() as conn:
             with conn.transaction():
                 result = _apply_paid_payment(conn, ensure_order_schema, payment)
-        kitchen = _send_paid_order_to_kitchen(app, order_id)
-        if not kitchen.get("ok"):
-            raise RuntimeError("Paiement enregistré, envoi cuisine à réessayer")
+        if result.get("payment_status") == "PAYÉE":
+            kitchen = _send_paid_order_to_kitchen(app, order_id)
+            if kitchen.get("status_code") == 409 and kitchen.get("status") in (
+                "En préparation", "Prête", "En livraison", "Terminée",
+            ):
+                kitchen = {**kitchen, "ok": True, "already_sent": True, "error": None}
+            if not kitchen.get("ok"):
+                raise RuntimeError("Paiement enregistré, envoi cuisine à réessayer")
+
+    receipt = None
+    if status == "paid" and kitchen and kitchen.get("ok") and _receipt_access(payment, receipt_token):
+        try:
+            receipt = _paid_site_receipt(db, order_id)
+        except Exception:
+            app.logger.exception("Lecture du récapitulatif SITE impossible")
 
     refund_sync = []
     try:
@@ -409,6 +474,7 @@ def _finalize_payment(app, db, ensure_order_schema, payment_id, *, test_mode=Fal
         "result": result,
         "kitchen": kitchen,
         "refund_sync": refund_sync,
+        **({"receipt": receipt} if receipt else {}),
     }
 
 
@@ -446,6 +512,9 @@ def create_mollie_payment_for_order(db, ensure_order_schema, order_id, *, test_m
     if remaining <= 0:
         raise ValueError("Commande déjà payée")
 
+    receipt_token = secrets.token_urlsafe(32)
+    # Put the secret on the original redirect as well as the tagged redirect.
+    return_url = _receipt_return_url(return_url, receipt_token=receipt_token)
     mollie_payload = {
         "amount": {"currency": "EUR", "value": f"{remaining:.2f}"},
         "description": f"BÉCHÉFAA commande #{order['num']}",
@@ -456,6 +525,7 @@ def create_mollie_payment_for_order(db, ensure_order_schema, order_id, *, test_m
             "order_id": order_id,
             "order_num": str(order["num"]),
             "channel": "SITE",
+            "receipt_token": receipt_token,
             "integration": "BECHEFAA_PHASE6_TEST" if test_mode else "BECHEFAA_PHASE6",
             "mollie_mode": "TEST" if test_mode else "LIVE",
         },
@@ -465,14 +535,10 @@ def create_mollie_payment_for_order(db, ensure_order_schema, order_id, *, test_m
     # PATCH only changes Mollie's redirect, never the payment amount or webhook.
     if payment.get("id"):
         try:
-            from urllib.parse import urlsplit, urlunsplit, parse_qsl, urlencode
-            parts = urlsplit(return_url)
-            query = [(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True)
-                     if k not in ("payment_id", "mollie_mode")]
-            query.extend([("payment_id", str(payment["id"])),
-                          ("mollie_mode", "TEST" if test_mode else "LIVE")])
-            tagged_return = urlunsplit((parts.scheme, parts.netloc, parts.path,
-                                        urlencode(query), parts.fragment))
+            tagged_return = _receipt_return_url(
+                return_url, payment_id=str(payment["id"]),
+                mollie_mode="TEST" if test_mode else "LIVE",
+            )
             payment = _mollie_request("PATCH", "/payments/" + str(payment["id"]),
                                       {"redirectUrl": tagged_return}, api_key=key)
         except Exception as exc:
@@ -570,7 +636,7 @@ def register_mollie_payments_isolated_phase6(app, db, ensure_order_schema):
         if not _mollie_key():
             return jsonify({"ok": False, "error": "Mollie non configuré"}), 503
         try:
-            result = _finalize_payment(app, db, ensure_order_schema, payment_id)
+            result = _finalize_payment(app, db, ensure_order_schema, payment_id, receipt_token=_receipt_request_token())
             return jsonify({"ok": True, **result})
         except ValueError as exc:
             return jsonify({"ok": False, "error": str(exc)}), 400
@@ -598,7 +664,7 @@ def register_mollie_payments_isolated_phase6(app, db, ensure_order_schema):
         if not _mollie_test_key():
             return jsonify({"ok": False, "error": "Mollie TEST non configuré"}), 503
         try:
-            result = _finalize_payment(app, db, ensure_order_schema, payment_id, test_mode=True)
+            result = _finalize_payment(app, db, ensure_order_schema, payment_id, test_mode=True, receipt_token=_receipt_request_token())
             return jsonify({"ok": True, "mode": "TEST", **result})
         except ValueError as exc:
             return jsonify({"ok": False, "error": str(exc)}), 400

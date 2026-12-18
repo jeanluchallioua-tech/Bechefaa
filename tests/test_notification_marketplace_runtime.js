@@ -12,7 +12,7 @@ class Element{
  remove(){if(this.parent)this.parent.children=this.parent.children.filter(child=>child!==this);}
 }
 function find(node,id){if(node.id===id)return node;for(const child of node.children){const result=find(child,id);if(result)return result;}return null;}
-async function runtime(page,prefs){
+async function runtime(page,prefs,incoming=[]){
  const body=new Element('body'),cart=new Element('div');cart.id='cart';cart.textContent='Burger en cours';body.appendChild(cart);
  const calls=[],peaks=[],prints=[],timers=[];let oscillators=0;
  class Audio{
@@ -26,7 +26,7 @@ async function runtime(page,prefs){
  document:{body,hidden:false,getElementById:id=>find(body,id),createElement:tag=>new Element(tag),addEventListener(){}},
  window:{location:{search:""},confirm:()=>true,AudioContext:Audio,addEventListener(){},bechefaaPrintOrderPack:id=>{prints.push(id);return Promise.resolve();}},
  setTimeout:(fn,delay)=>{const timer={fn,delay};timers.push(timer);return timer;},clearTimeout(){},setInterval(){},
- fetch:async(url,options)=>{calls.push({url,options});return{ok:true,json:async()=>url==='/api/notification-settings'?{ok:true,...prefs}:{ok:true,orders:[]}};}};
+ fetch:async(url,options)=>{calls.push({url,options});return{ok:true,json:async()=>url==='/api/notification-settings'?{ok:true,...prefs}:{ok:true,orders:url==='/api/pos/incoming-orders'?incoming:[]}};}};
  const code=raw.replace('__SOUND_POLICY__',policy).replace('__PAGE__',page).replace('__PRINT_ENABLED__',page==='pos'?'true':'false').replace('__TEST_MODE__','false')
   .replace('\n})();','\nwindow.testAccess={inspect,loadSoundSettings,unlock,resumeAlerts,updateSitePrintRecovery};\n})();');
  vm.runInNewContext(code,context);await flush();await context.window.testAccess.unlock(false);
@@ -47,6 +47,11 @@ function order(id,channel){return{id,sales_channel:channel,status:'À préparer'
  assert.equal(new Set(channels.map(channel=>JSON.stringify(pctx.notificationSoundPattern('pos',channel)))).size,3);
  assert.equal(pctx.notificationSoundPolicy(prefs,'pos','RESTO').enabled,false);
  assert.equal(pctx.notificationSoundPolicy({...prefs,pos_enabled:false},'pos','DELIVEROO').enabled,true);
+ const live = await runtime('pos', {...prefs, auto_print_enabled:false}, [order('site-live','SITE')]);
+ assert.ok(live.calls.some(x=>x.url==='/api/pos/incoming-orders'));
+ assert.match(find(live.body,'phase6-site-order-notice').textContent,/NOUVELLE COMMANDE SITE/);
+ live.timers.find(timer=>timer.delay===1200).fn();
+ assert.deepEqual(live.prints,['site-live']);
  const withoutPrint=await runtime('pos',{...prefs,auto_print_enabled:false});
  withoutPrint.access.inspect([order('uber-no-print','UBER_EATS')]);
  withoutPrint.context.window.bechefaaPrintIncomingDeliveroo([order('roo-no-print','DELIVEROO')]);

@@ -11,13 +11,33 @@ Correctif isolé : aucune écriture PostgreSQL, aucun changement de commande/tic
   d'éviter de perdre le son si le polling voit l'ordre entre création et envoi cuisine.
 - Activation et volume par écran et par marketplace sont pilotés depuis Administration.
 """
-from flask import request
+import time
+
+from flask import jsonify, request
 from .notification_settings_phase6 import register_notification_settings_phase6
 from .notification_sound_policy_phase6 import SOUND_POLICY_JS
 
 
-def register_order_notifications_phase33(app):
+def register_order_notifications_phase33(app, db):
     register_notification_settings_phase6(app)
+
+    @app.get("/api/pos/incoming-orders")
+    def pos_incoming_orders():
+        # Keep the till independent from the kitchen board and its display filters.
+        cutoff = int(time.time() * 1000) - 2 * 60 * 60 * 1000
+        with db() as conn:
+            rows = conn.execute("""
+                SELECT id,num,customer_name,source,sales_channel,status,created_at,updated_at
+                FROM caisse_orders
+                WHERE sales_channel IN ('SITE','UBER_EATS')
+                  AND status IN ('À préparer','En préparation','Prête')
+                  AND updated_at >= %s
+                ORDER BY updated_at DESC,num DESC
+                LIMIT 100
+            """, (cutoff,)).fetchall()
+        response = jsonify(ok=True, orders=list(reversed(rows)))
+        response.headers["Cache-Control"] = "no-store"
+        return response
 
     @app.after_request
     def inject_order_notifications_phase33(response):
@@ -43,7 +63,6 @@ def register_order_notifications_phase33(app):
  const PRINT_ENABLED=__PRINT_ENABLED__;
  let seen={};try{seen=JSON.parse(localStorage.getItem(LAST_KEY)||'{}')}catch(e){}
  if(!seen||typeof seen!=='object'||Array.isArray(seen))seen={};
- let initialized=Object.keys(seen).length>0;
  let pendingBeep=false,pendingSource='general';
  let audioCtx=null;
  let wanted=true;
@@ -171,7 +190,7 @@ def register_order_notifications_phase33(app):
    if(PAGE!=='pos')return;
    const el=ensureSiteNotice();if(!el)return;
    const name=String(order.customer_name||'Client').trim();
-   const mode=String(order.ticket_type||'').toLowerCase().includes('livraison')?'Livraison':'À emporter';
+   const mode=String(order.ticket_type||order.source||'').toLowerCase().includes('livraison')?'Livraison':'À emporter';
    const channelLabel=notificationChannel(order)==='ubereats'?'UBER EATS':'SITE';
    el.textContent=(simulation?'TEST — ':'⚡ NOUVELLE COMMANDE '+channelLabel+' — ')+name+' • '+mode;
    el.classList.remove('show');void el.offsetWidth;el.classList.add('show');
@@ -218,9 +237,12 @@ def register_order_notifications_phase33(app):
    if(query.get('site_print_order')&&query.get('epson')==='success')saveSiteAttempt(query.get('site_print_order'),null);
  }
  function launchIncomingPack(id, site, num){
-   if(typeof window.bechefaaPrintOrderPack!=='function')return;
-   printing=true;
    if(site)saveSiteAttempt(id,{id,num:num||readSiteAttempts().find(x=>x.id===id)?.num,at:Date.now()});
+   if(typeof window.bechefaaPrintOrderPack!=='function'){
+     if (site) updateSitePrintRecovery();
+     return;
+   }
+   printing=true;
    const printed=printReservations();
    printed[id]=Date.now();safeSet(INCOMING_PRINT_KEY,JSON.stringify(printed));
    // Invoke synchronously so a manual retry retains its user gesture.
@@ -298,19 +320,17 @@ def register_order_notifications_phase33(app):
 
  function inspect(orders,{simulation=false}={}){
    const known=simulation?{}:seen;
-   const wasInitialized=simulation?false:initialized;
    const active=(orders||[]).filter(o=>o.id&&['À préparer','En préparation','Prête','Terminée'].includes(String(o.status||'').trim()));
    const eligible=PAGE==='pos'?active.filter(o=>['site','ubereats'].includes(notificationChannel(o))):active.filter(o=>String(o.status||'').trim()==='À préparer');
    const fresh=[];
    for(const order of eligible){
      if(known[order.id])continue;
      const ts=Number(order.updated_at||order.created_at||0);
-     if(wasInitialized||(ts>0&&Date.now()-ts<10*60*1000))fresh.push(order);
+     if(ts>0&&Date.now()-ts>=-60000&&Date.now()-ts<10*60*1000)fresh.push(order);
      known[order.id]=Date.now();
    }
    // Track identities only after kitchen admission: order numbers need not arrive in order.
    if(!simulation){
-     initialized=true;
      const entries=Object.entries(known).sort((a,b)=>b[1]-a[1]).slice(0,500);
      seen=Object.fromEntries(entries);safeSet(LAST_KEY,JSON.stringify(seen));
    }
@@ -342,7 +362,7 @@ def register_order_notifications_phase33(app):
    const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),10000);
    let orders;
    try{
-     const endpoint=PAGE==='kitchen'?'/api/kitchen/orders':'/api/kitchen/board';
+     const endpoint=PAGE==='kitchen'?'/api/kitchen/orders':'/api/pos/incoming-orders';
      const r=await fetch(endpoint,{cache:'no-store',signal:controller.signal}),d=await r.json();
      if(!r.ok||!d||!d.ok||!Array.isArray(d.orders))throw Error('Alertes indisponibles');
      orders=d.orders;connectionRecovered();
