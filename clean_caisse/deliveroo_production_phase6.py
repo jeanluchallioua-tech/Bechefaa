@@ -73,7 +73,7 @@ def validate_order_context(payload):
 def production_line_amounts(order):
     """Reconcile only explicit fees, without adding fees already included in line totals."""
     try:
-        return net_item_cents(order), []
+        return net_item_cents(order, allow_unit_total=True), []
     except ValueError as original:
         delivery=order.get('delivery') if isinstance(order.get('delivery'),dict) else {}
         fees=[]

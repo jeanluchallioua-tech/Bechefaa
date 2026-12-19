@@ -45,5 +45,33 @@ class ReconciliationTest(unittest.TestCase):
         self.assertEqual(inspect(order)['import_check'], 'prechecks_passed_no_ticket')
 
 
+    def test_multi_quantity_discount_from_order_9492(self):
+        env = helpers()
+        money = lambda n: {'fractional': n, 'currency_code': 'EUR'}
+        order = {'asap': True, 'cash_due': money(0), 'total_price': money(3120),
+                 'partner_order_total': money(3120), 'offer_discount': money(3120),
+                 'items': [{'quantity': 4, 'total_price': money(1560), 'discount_amount': money(3120)}]}
+        self.assertEqual(env['production_line_amounts'](order), ([3120], []))
+        self.assertEqual(env['reconciliation_precheck'](order)['import_check'], 'prechecks_passed_no_ticket')
+        with self.assertRaisesRegex(ValueError, 'Item discount exceeds its price'):
+            net_item_cents(order)  # Existing shared/sandbox contract stays strict.
+        for change in (
+                {'partner_order_total': money(3119)}, {'offer_discount': money(3119)},
+                {'total_price': money(3119)}, {'partner_order_total': None},
+                {'items': [{**order['items'][0], 'quantity': 3}]},
+                {'items': [order['items'][0], {'quantity': 1, 'total_price': money(100)}]}):
+            with self.subTest(change=change):
+                with self.assertRaises(ValueError):
+                    env['production_line_amounts']({**order, **change})
+
+    def test_conventional_total_and_discount_not_applied_twice(self):
+        money = lambda n: {'fractional': n, 'currency_code': 'EUR'}
+        order = {'items': [{'quantity': 4, 'total_price': money(6240), 'discount_amount': money(3120)}],
+                 'total_price': money(3120), 'offer_discount': money(3120)}
+        self.assertEqual(net_item_cents(order, allow_unit_total=True), [3120])
+        order['items'][0]['total_price'] = money(3120)
+        self.assertEqual(net_item_cents(order, allow_unit_total=True), [3120])
+
+
 if __name__ == '__main__':
     unittest.main()
