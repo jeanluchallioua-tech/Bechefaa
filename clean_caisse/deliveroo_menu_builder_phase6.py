@@ -139,6 +139,16 @@ def _markup_percentage(conn):
     return _money(row["percentage"] if row else 15)
 
 
+def _read_markup_percentage(conn):
+    exists = conn.execute("SELECT to_regclass('marketplace_markup_settings') AS present").fetchone()
+    if not exists or not exists['present']:
+        return Decimal('15.00')
+    row = conn.execute(
+        "SELECT percentage FROM marketplace_markup_settings WHERE channel='DELIVEROO'"
+    ).fetchone()
+    return _money(row["percentage"] if row else 15)
+
+
 def _marked_price(value, percentage):
     base = _money(value)
     factor = Decimal("1.00") + (percentage / Decimal("100"))
@@ -161,10 +171,12 @@ def _catalog(conn):
     return data
 
 
-def build_deliveroo_menu_preview(db):
+def build_deliveroo_menu_preview(db, *, read_only=False):
     with db() as conn:
+        if read_only:
+            conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         data = _catalog(conn)
-        markup = _markup_percentage(conn)
+        markup = _read_markup_percentage(conn) if read_only else _markup_percentage(conn)
         conn.commit()
 
     raw_categories = [

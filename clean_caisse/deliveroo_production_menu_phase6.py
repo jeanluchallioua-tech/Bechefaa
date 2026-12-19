@@ -486,6 +486,89 @@ def menu_price_changes(local_document, live_document):
     return currency, changes
 
 
+def menu_option_changes(local_document, live_document):
+    """Compare option trees attached to products, independently of photos and base prices."""
+    def index(rows, label, empty=False):
+        if not isinstance(rows, list) or (not rows and not empty):
+            raise MenuComparisonError(f'{label} du menu illisibles.')
+        result = {}
+        for row in rows:
+            key = row.get('id') if isinstance(row, dict) else None
+            if not isinstance(key, str) or not key or key in result:
+                raise MenuComparisonError(f'Identifiants {label} du menu ambigus.')
+            result[key] = row
+        return result
+
+    def name(row):
+        value = row.get('name')
+        if isinstance(value, dict):
+            value = value.get('fr') or next(iter(value.values()), '')
+        return str(value or row.get('operational_name') or row['id'])
+
+    def extract(document):
+        menu = document.get('menu', document) if isinstance(document, dict) else None
+        if not isinstance(menu, dict):
+            raise MenuComparisonError('Document du menu illisible.')
+        items = index(menu.get('items'), 'articles')
+        modifiers = index(menu.get('modifiers', []), 'groupes', empty=True)
+        owners, plus = {}, {}
+        for key, item in items.items():
+            parents = item.get('modifier_ids') or []
+            if not isinstance(parents, list) or any(not isinstance(x, str) for x in parents):
+                raise MenuComparisonError('Références des groupes illisibles.')
+            if not parents and item.get('type') == 'CHOICE':
+                continue
+            groups = []
+            for group_id in parents:
+                group = modifiers.get(group_id)
+                if group is None:
+                    raise MenuComparisonError('Groupe d’options référencé mais absent.')
+                choices = []
+                ids = group.get('item_ids')
+                if not isinstance(ids, list):
+                    raise MenuComparisonError('Liste d’options illisible.')
+                group_name = name(group)
+                for option_id in ids:
+                    option = items.get(option_id) if isinstance(option_id, str) else None
+                    if option is None:
+                        raise MenuComparisonError('Option référencée mais absente.')
+                    plu = str(option.get('plu') or '')
+                    pricing = option.get('price_info') or {}
+                    price = pricing.get('price')
+                    for override in pricing.get('overrides') or []:
+                        if override.get('type') == 'ITEM' and override.get('id') == key:
+                            price = override.get('price')
+                    choice = {'name': name(option), 'plu': plu, 'price_cents': price}
+                    choices.append(choice)
+                    if plu:
+                        plus.setdefault((key, plu), set()).add((group_name, choice['name']))
+                groups.append({'name': group_name, 'minimum': group.get('min_selection', 0),
+                               'maximum': group.get('max_selection', len(choices)),
+                               'repeatable': bool(group.get('repeatable', False)),
+                               'choices': choices})
+            owners[key] = {'name': name(item), 'groups': groups}
+        return owners, plus
+
+    planned, planned_plus = extract(local_document)
+    live, live_plus = extract(live_document)
+    changed = []
+    for key in sorted(planned.keys() | live.keys()):
+        old, new = live.get(key), planned.get(key)
+        if (old or {}).get('groups', []) == (new or {}).get('groups', []):
+            continue
+        changed.append({'product_id': key, 'name': (new or old)['name'],
+                        'published': (old or {}).get('groups', []),
+                        'planned': (new or {}).get('groups', [])})
+    conflicts = []
+    for key, plu in sorted(planned_plus.keys() & live_plus.keys()):
+        old, new = live_plus[key, plu], planned_plus[key, plu]
+        if {name for _, name in old} != {name for _, name in new}:
+            conflicts.append({'product_id': key, 'product': (planned.get(key) or live[key])['name'],
+                              'plu': plu, 'published': [list(x) for x in sorted(old)],
+                              'planned': [list(x) for x in sorted(new)]})
+    return changed, conflicts
+
+
 def fetch_live_menu(client, dest):
     brand = urllib.parse.quote(dest['brand_id'], safe='')
     menu_id = urllib.parse.quote(dest['menu_id'], safe='')
@@ -569,6 +652,31 @@ def register_deliveroo_production_menu_phase6(app, db):
             return jsonify(ok=False, error=str(exc)), 502
         except Exception:
             return jsonify(ok=False, error='Comparaison indisponible. Le menu publié n’a pas pu être vérifié.'), 502
+
+    @app.get('/api/deliveroo/production-menu-options')
+    def production_menu_options():
+        if session.get('caisse_auth') is not True:
+            return jsonify(ok=False, error='Session caisse requise.'), 403
+        try:
+            dest = target()
+            planned = make_preview(build_deliveroo_menu_preview(db, read_only=True), dest)
+            client = app.config['BECHEFAA_DELIVEROO_MENU_TRANSPORT']
+            published = fetch_live_menu(client, dest)
+            changes, conflicts = menu_option_changes(planned['document'], published)
+            limit = 100
+            response = jsonify(ok=True, read_only=True, products_changed=len(changes),
+                               plu_conflicts=len(conflicts), changes=changes[:limit],
+                               conflicts=conflicts[:limit],
+                               truncated=len(changes)>limit or len(conflicts)>limit)
+            response.headers['Cache-Control'] = 'no-store'
+            return response
+        except ProviderFailure as exc:
+            return jsonify(ok=False, error='Lecture du menu publié refusée par Deliveroo.',
+                           provider_http_status=exc.status), 502
+        except (MenuComparisonError, ValueError) as exc:
+            return jsonify(ok=False, error=str(exc)), 502
+        except Exception:
+            return jsonify(ok=False, error='Comparaison des options indisponible.'), 502
 
     @app.get('/api/deliveroo/production-menu-access')
     def production_menu_access():
@@ -991,6 +1099,7 @@ PAGE = '''<!doctype html><html lang="fr"><meta charset="utf-8"><meta name="viewp
 <section><h2>Horaires Deliveroo</h2><p>Essai ponctuel en production. Dernière commande vendredi à 13 h 30 et reprise samedi à 18 h 45, puis restauration immédiate du planning initial.</p><button id="hoursTrial" type="button">Tester les horaires et les restaurer</button><p id="hoursResult" role="status"></p></section>
 <section><h2>Disponibilité Deliveroo</h2><button id="stockTrial" type="button">Tester Evian et le remettre en vente</button><p id="stockResult" role="status"></p></section>
 <section><h2>Prix du menu Deliveroo</h2><button id="comparePrices" type="button">Comparer les prix au menu publié</button><p id="priceStatus" role="status"></p><ul id="priceChanges"></ul></section>
+<section><h2>Options du menu Deliveroo</h2><p>Compare le menu publié avec l’export actuel de la caisse. Aucun envoi.</p><button id="compareOptions" type="button">Comparer les options au menu publié</button><p id="optionStatus" role="status"></p><div id="optionChanges"></div></section>
 <button id="load">1. Préparer l’aperçu sans envoyer</button><pre id="summary">Aucun aperçu chargé.</pre><a id="document" hidden>Télécharger le menu à vérifier</a>
 <label for="confirm">Pour publier, recopiez exactement la phrase affichée dans l’aperçu :</label><input id="confirm" autocomplete="off"><button id="publish" disabled>2. Publier ce menu en production</button>
 <label style="display:block"><input id="retry" type="checkbox" style="width:auto"> Autoriser une reprise unique si la tentative précédente a été refusée avant l’envoi du menu (403 à la création de l’URL).</label>
@@ -1045,6 +1154,35 @@ el('comparePrices').onclick=async()=>{
   } finally {
     button.disabled=false;
   }
+};
+el('compareOptions').onclick=async()=>{
+  const button=el('compareOptions'),status=el('optionStatus'),list=el('optionChanges');
+  button.disabled=true;list.replaceChildren();status.textContent='Lecture des options publiées…';
+  const append=(parent,tag,value)=>{const x=document.createElement(tag);x.textContent=value;parent.appendChild(x);return x;};
+  try{
+    const response=await fetch('/api/deliveroo/production-menu-options',{cache:'no-store'});
+    const data=await response.json();
+    if(!response.ok||!data.ok)throw Error(data.error||'Comparaison indisponible.');
+    status.textContent=data.products_changed+' produit(s) avec des écarts et '+data.plu_conflicts+' référence(s) d’option réutilisée(s) pour un libellé différent.'+(data.truncated?' Affichage limité aux 100 premiers résultats par liste.':'');
+    for(const row of data.conflicts){
+      const label=entries=>entries.map(([group,name])=>group+' : '+name).join(' / ');
+      append(list,'p',row.product+' · '+row.plu+' · Deliveroo : '+label(row.published)+' · Export caisse : '+label(row.planned));
+    }
+    const euro=new Intl.NumberFormat('fr-FR',{style:'currency',currency:'EUR'});
+    for(const row of data.changes){
+      const details=append(list,'details','');
+      append(details,'summary',row.name);
+      for(const [label,groups] of [['Deliveroo',row.published],['Export caisse',row.planned]]){
+        append(details,'strong',label);
+        const lines=append(details,'ul','');
+        if(!groups.length)append(lines,'li','Aucun groupe.');
+        for(const group of groups){
+          const choices=group.choices.map(x=>x.name+(x.price_cents>0?' (+'+euro.format(x.price_cents/100)+')':'')).join(', ');
+          append(lines,'li',group.name+' ('+group.minimum+' à '+group.maximum+') : '+choices);
+        }
+      }
+    }
+  }catch(error){status.textContent=error.message;}finally{button.disabled=false;}
 };
 el('load').onclick=async()=>{el('resume').disabled=true;el('publish').disabled=true;el('confirm').value='';preview=null;try{let r=await fetch('/api/deliveroo/production-menu-preview',{cache:'no-store'}),d=await r.json();if(!r.ok||!d.ok){show(d);return}preview=d;let {document,...summary}=d;el('summary').textContent=JSON.stringify(summary,null,2);if(blobUrl)URL.revokeObjectURL(blobUrl);blobUrl=URL.createObjectURL(new Blob([JSON.stringify(document,null,2)],{type:'application/json'}));el('document').href=blobUrl;el('document').download='bechefaa-menu-production.json';el('document').textContent='Télécharger le menu à vérifier';el('document').hidden=false;}catch(e){show({error:'Aperçu indisponible.'})}};
 el('confirm').oninput=()=>{el('publish').disabled=el('resume').disabled=!preview||el('confirm').value!==preview.confirmation};
