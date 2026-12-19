@@ -56,7 +56,7 @@ def matches_reordered_option(plu, expected, parent, received_name, mapping):
     return sum(1 for _ in candidates) == 1
 
 
-def check_order_plus(order,mapping):
+def check_order_plus(order,mapping,*,allow_reordering=True):
     """Return (API fail reason, invalid field paths), or (None, [])."""
     errors=[];unknown=False
     # Real products may be nested as constituents of the two exported bundles.
@@ -74,7 +74,7 @@ def check_order_plus(order,mapping):
             elif ((expected['parent']!=parent and not
                    (expected['parent'] is None and plu in bundle_children.get(parent,set())))
                   or (expected['name'] != received_name and not
-                      matches_reordered_option(plu, expected, parent, received_name, mapping))):
+                      (allow_reordering and matches_reordered_option(plu, expected, parent, received_name, mapping)))):
                 errors.append(current)
             next_parent=plu if expected and expected['parent'] is None else parent
             walk(item.get('modifiers'),current+'.modifiers',next_parent)
@@ -95,3 +95,84 @@ def normalized_modifiers(items):
         result.extend(normalized_modifiers(item.get('modifiers')))
     return result
 
+
+
+def build_published_plu_map(document):
+    """Use only the option tree actually published, including the parent product."""
+    menu = document.get('menu', document)
+    items = {row['id']: row for row in menu['items']}
+    groups = {row['id']: row for row in menu.get('modifiers', [])}
+    mapping = {}
+
+    def add(plu, label, parent=None):
+        value = {'name': normalized_name(label), 'parent': parent}
+        if not plu or not value['name'] or (plu in mapping and mapping[plu] != value):
+            raise ValueError('Référence publiée manquante ou ambiguë.')
+        mapping[plu] = value
+
+    def item_name(row):
+        labels = row.get('name') or {}
+        return labels.get('fr') or row.get('operational_name') or next(iter(labels.values()), '')
+
+    for row in items.values():
+        plu = str(row.get('plu') or '')
+        if not plu or plu.startswith(('opt:', 'opt_')):
+            continue
+        add(plu, item_name(row))
+        for group_id in row.get('modifier_ids') or []:
+            group = groups[group_id]
+            for item_id in group['item_ids']:
+                choice = items[item_id]
+                choice_plu = str(choice.get('plu') or '')
+                if not choice_plu:
+                    raise ValueError('Option publiée sans référence.')
+                if choice_plu.startswith(('opt:', 'opt_')):
+                    add(choice_plu, item_name(choice), plu)
+    if not mapping:
+        raise ValueError('Aucune référence publiée.')
+    return mapping
+
+
+def remember_published_plu_map(conn, document):
+    mapping = build_published_plu_map(document)
+    raw = json.dumps(mapping, sort_keys=True, ensure_ascii=False)
+    ref = hashlib.sha256(raw.encode()).hexdigest()
+    with conn.transaction():
+        conn.execute("""CREATE TABLE IF NOT EXISTS deliveroo_published_plu_maps (
+            digest TEXT PRIMARY KEY, mapping JSONB NOT NULL, verified_at TIMESTAMPTZ NOT NULL
+        )""")
+        conn.execute("""
+            INSERT INTO deliveroo_published_plu_maps(digest,mapping,verified_at)
+            VALUES(%s,%s::jsonb,NOW())
+            ON CONFLICT(digest) DO UPDATE SET verified_at=EXCLUDED.verified_at
+        """, (ref, raw))
+        conn.execute("""
+            DELETE FROM deliveroo_published_plu_maps WHERE verified_at < NOW() - INTERVAL '2 days'
+              AND digest <> %s
+        """, (ref,))
+
+
+def check_production_order_plus(order, db):
+    with db() as conn:
+        exists = conn.execute("SELECT to_regclass('deliveroo_published_plu_maps') AS present").fetchone()
+        rows = conn.execute("""
+            SELECT mapping FROM deliveroo_published_plu_maps
+            WHERE verified_at >= NOW() - INTERVAL '2 days'
+               OR digest = (SELECT digest FROM deliveroo_published_plu_maps ORDER BY verified_at DESC LIMIT 1)
+            ORDER BY verified_at DESC LIMIT 10
+        """).fetchall() if exists and exists['present'] else []
+    # Validate a complete order against a single coherent version. Never
+    # substitute another sauce when an ID was reused during a catalogue edit.
+    if not rows:
+        return check_order_plus(order, load_plu_map(db))
+    latest_error = None
+    for row in rows:
+        mapping = row['mapping']
+        if isinstance(mapping, str):
+            mapping = json.loads(mapping)
+        reason, paths = check_order_plus(order, mapping, allow_reordering=False)
+        if not paths:
+            return None, []
+        if latest_error is None:
+            latest_error = reason, paths
+    return latest_error

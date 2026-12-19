@@ -622,6 +622,22 @@ def register_deliveroo_production_menu_phase6(app, db):
 
     def prepare(): return make_preview(build_deliveroo_menu_preview(db), target())
 
+    @app.cli.command('sync-deliveroo-menu')
+    def sync_deliveroo_menu_command():
+        from .deliveroo_menu_nightly_phase6 import sync_deliveroo_menu
+        try:
+            dest = target()
+            status = sync_deliveroo_menu(
+                db, app.config['BECHEFAA_DELIVEROO_MENU_TRANSPORT'], dest,
+                lambda: make_preview(build_deliveroo_menu_preview(db, read_only=True), dest),
+            )
+        except Exception as exc:
+            status = 'read_or_validation_failed'
+            print('Deliveroo menu 01h: ' + status + ' (' + type(exc).__name__ + ')')
+            raise SystemExit(1) from None
+        print('Deliveroo menu 01h: ' + status)
+
+
     @app.before_request
     def block_legacy_production_menu_tests():
         if request.method == 'POST' and (request.path in LEGACY_WRITES or request.path.startswith('/api/deliveroo/scenario')):
@@ -1084,6 +1100,14 @@ def register_deliveroo_production_menu_phase6(app, db):
             if data.get('status') in ('success','failed','failure'):
                 with db() as conn: conn.execute('UPDATE deliveroo_production_menu_attempts SET state=%s WHERE digest=%s', ('success' if data['status']=='success' else 'failed',row['digest']))
                 row['state']='success' if data['status']=='success' else 'failed'
+                if row['state'] == 'success':
+                    try:
+                        from .deliveroo_production_catalog_phase6 import remember_published_plu_map
+                        live = fetch_live_menu(client, dest)
+                        with db() as conn:
+                            remember_published_plu_map(conn, live)
+                    except Exception:
+                        app.logger.warning('Le menu Deliveroo publié n’a pas encore pu être relu.')
             response,truncated=job_result_summary(data,token)
             return jsonify(ok=True, revision=REVISION,target=dest, attempt=dict(row), response=response,diagnostic_truncated=truncated,calls_deliveroo=True, order_routing_changed=False,upload_performed=False,s3_url_requested=False)
         except Exception: return jsonify(ok=False, error='Statut indisponible. Aucun nouvel envoi effectué.'), 502

@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 from decimal import Decimal
 from .deliveroo_order_pricing_phase6 import cents, net_item_cents
 from .deliveroo_order_status_phase6 import cancellation_ready, order_status_and_log
-from .deliveroo_production_catalog_phase6 import load_plu_map,check_order_plus,normalized_modifiers
+from .deliveroo_production_catalog_phase6 import load_plu_map,check_order_plus,check_production_order_plus,normalized_modifiers
 from .deliveroo_production_auto_phase6 import AutoProcessor,ensure_jobs
 
 PRODUCTION_APP = 'app_5361da4b-062c-4185-99a5-0fbccc1c4cd4'
@@ -658,7 +658,7 @@ def register_deliveroo_production_phase6(app, db):
     def validate_automatic_order(order):
         validate_order_context({'body':{'order':order}})
         validate_paid_order(order)
-        reason,invalid=check_order_plus(order,load_plu_map(db))
+        reason,invalid=check_production_order_plus(order,db)
         if invalid:
             return {'status':'rejected','reject_reason':'other','notes':'Articles non reconnus dans la caisse BÉCHÉFAA'}
         return None
@@ -740,7 +740,7 @@ def register_deliveroo_production_phase6(app, db):
                 if rejected:return Response(status=200)
                 existing=conn.execute("SELECT id FROM caisse_orders WHERE id=%s AND sales_channel='DELIVEROO'",(pos_id,)).fetchone()
             if not existing:
-                fail_reason,invalid_plus=check_order_plus(order,load_plu_map(db))
+                fail_reason,invalid_plus=check_production_order_plus(order,db)
                 if invalid_plus:
                     _sync_status(order['id'],'failed',fail_reason)
                     return Response(status=200)
