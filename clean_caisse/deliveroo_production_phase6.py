@@ -11,7 +11,8 @@ import os
 import time
 import urllib.parse
 import urllib.request
-from datetime import datetime, timezone
+from datetime import date, datetime, time as wall_time, timedelta, timezone
+from zoneinfo import ZoneInfo
 from decimal import Decimal
 from .deliveroo_order_pricing_phase6 import cents, net_item_cents
 from .deliveroo_order_status_phase6 import cancellation_ready, order_status_and_log
@@ -105,6 +106,77 @@ def validate_paid_order(order):
             raise ValueError('Invalid item quantity')
 
 
+def reconciliation_window(raw, now=None):
+    paris = ZoneInfo('Europe/Paris')
+    today = (now or datetime.now(timezone.utc)).astimezone(paris).date()
+    selected = date.fromisoformat(raw) if raw else today
+    if selected > today or (today-selected).days > 31:
+        raise ValueError('Date hors des 31 derniers jours.')
+    return (selected.isoformat(), datetime.combine(selected, wall_time.min, paris),
+            datetime.combine(selected+timedelta(days=1), wall_time.min, paris))
+
+
+def reconciliation_amounts(order):
+    """Report only integer amounts and counts, never names or customer data."""
+    def value(obj):
+        try:
+            if isinstance(obj, dict) and 'amount' in obj:
+                obj = obj['amount']
+            return cents(obj)
+        except (ValueError, TypeError):
+            return 'invalid'
+
+    items = order.get('items')
+    items = items if isinstance(items, list) else []
+    delivery = order.get('delivery')
+    delivery = delivery if isinstance(delivery, dict) else {}
+    return {
+        'total_cents': value(order.get('total_price')),
+        'partner_total_cents': value(order.get('partner_order_total')),
+        'offer_discount_cents': value(order.get('offer_discount')),
+        'cash_due_cents': value(order.get('cash_due')),
+        'bag_fee_cents': value(order.get('bag_fee')),
+        'delivery_fee_cents': value(delivery.get('delivery_fee')),
+        'lines': [{'quantity': row['quantity'] if type(row.get('quantity')) is int else None,
+                   'total_cents': value(row.get('total_price')),
+                   'discount_cents': value(row.get('discount_amount'))}
+                  for row in items[:50] if isinstance(row, dict)],
+    }
+
+
+def reconciliation_precheck(order):
+    output = {'amounts': reconciliation_amounts(order)}
+    try:
+        validate_paid_order(order)
+    except (ValueError, KeyError, TypeError, AttributeError) as exc:
+        # Exact safe messages shared by the internal checks. Do not expose
+        # exception arguments from the raw order or DB.
+        allowed = {'Only explicitly prepaid orders are supported by this draft',
+                   'Missing ASAP/scheduled flag','Missing order total','Line totals do not reconcile',
+                   'Invalid item quantity','Expected an EUR amount','Invalid money amount',
+                   'Expected nonnegative integer cents','Item total missing','Discounted order total missing',
+                   'Item discount exceeds its price','Unexplained Deliveroo total difference'}
+        output.update(import_check='payment_or_line_amount_validation_failed',
+                      payment_validation_error=str(exc) if str(exc) in allowed else 'Invalid payload structure')
+        return output
+    try:
+        if order.get('asap') is False:
+            prep = datetime.fromisoformat(str(order.get('start_preparing_at') or '').replace('Z','+00:00'))
+            if prep.tzinfo is None:
+                raise ValueError
+        if order.get('confirm_at'):
+            confirm = datetime.fromisoformat(str(order['confirm_at']).replace('Z','+00:00'))
+            if confirm.tzinfo is None:
+                raise ValueError
+        for line in order['items']:
+            normalized_modifiers(line.get('modifiers') or [])
+    except (ValueError, TypeError, AttributeError):
+        output.update(import_check='schedule_or_modifier_validation_failed')
+        return output
+    output['import_check'] = 'prechecks_passed_no_ticket'
+    return output
+
+
 def missing_plu_paths(payload):
     """Only missing identifiers; sandbox English names are never production rules."""
     order = (payload.get('body') or {}).get('order') or {}
@@ -191,14 +263,20 @@ def register_deliveroo_production_phase6(app, db):
         if not production_enabled() or session.get('caisse_auth') is not True:
             return jsonify(ok=False, error='Session caisse de production requise.'), 403
         try:
+            day, lower, upper = reconciliation_window(request.args.get('date'))
+        except ValueError:
+            return jsonify(ok=False, error='Date invalide ou hors des 31 derniers jours.'), 400
+        reference = request.args.get('reference', '').strip()
+        if reference and not re.fullmatch(r'[A-Za-z0-9-]{1,16}', reference):
+            return jsonify(ok=False, error='Référence Deliveroo invalide.'), 400
+        try:
             with db() as conn, conn.transaction():
                 conn.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY')
                 rows = conn.execute("""SELECT order_id, event, received_at, payload
                     FROM deliveroo_production_events
-                    WHERE received_at >= date_trunc('day', NOW() AT TIME ZONE 'Europe/Paris')
-                                         AT TIME ZONE 'Europe/Paris'
+                    WHERE received_at >= %s AND received_at < %s
                       AND order_id IS NOT NULL AND order_id <> ''
-                    ORDER BY received_at, sequence_guid""").fetchall()
+                    ORDER BY received_at, sequence_guid""", (lower, upper)).fetchall()
                 orders = {}
                 accepted_payloads = {}
                 for row in rows:
@@ -209,11 +287,30 @@ def register_deliveroo_production_phase6(app, db):
                         'events': [],
                     })
                     entry['new_notification_received'] |= row['event'] == 'order.new'
+                    body = row['payload'].get('body') if isinstance(row['payload'], dict) else None
+                    body = body if isinstance(body, dict) else {}
+                    order = body.get('order') if isinstance(body.get('order'), dict) else {}
+                    raw_reference = order.get('display_id') or body.get('display_id')
+                    if isinstance(raw_reference, (str, int)) and re.fullmatch(r'[A-Za-z0-9-]{1,16}', str(raw_reference)):
+                        entry['reference'] = str(raw_reference)
+
                     status, _ = order_status_and_log(row['payload'])
                     if status in ('accepted', 'confirmed'):
                         accepted_payloads[order_id] = row['payload']
                     entry['events'].append({'event': row['event'], 'status': status,
                                             'received_at': row['received_at'].isoformat()})
+
+                if orders and conn.execute("SELECT to_regclass('deliveroo_production_meta') AS present").fetchone()['present']:
+                    meta = conn.execute("""
+                        SELECT order_id,display_id,sync_status,sync_http_status
+                        FROM deliveroo_production_meta WHERE order_id = ANY(%s)
+                    """, (list(orders),)).fetchall()
+                    for row in meta:
+                        entry = orders[row['order_id']]
+                        entry.setdefault('reference', row['display_id'])
+                        entry['platform_sync'] = {'status': row['sync_status'], 'http_status': row['sync_http_status']}
+                if reference:
+                    orders = {key: value for key, value in orders.items() if value.get('reference') == reference}
 
                 pos_ids = {'deliveroo-' + uuid.uuid5(uuid.NAMESPACE_URL, order_id).hex: details
                            for order_id, details in orders.items()}
@@ -241,6 +338,7 @@ def register_deliveroo_production_phase6(app, db):
                         if mapping is None:
                             mapping = load_plu_map(db)
                         order = validate_order_context(payload)
+                        diagnostic.update(reconciliation_precheck(order))
                         reason, invalid = check_order_plus(order, mapping)
                         diagnostic.update(current_catalog_issue=reason, invalid_item_paths=invalid)
                         mismatches = []
@@ -269,7 +367,8 @@ def register_deliveroo_production_phase6(app, db):
                     details['diagnostic'] = diagnostic
                 else:
                     details['result'] = 'waiting_for_acceptance'
-            response = jsonify(ok=True, read_only=True, timezone='Europe/Paris', orders=list(orders.values()))
+            response = jsonify(ok=True, read_only=True, timezone='Europe/Paris', date=day,
+                               reference=reference or None, orders=list(orders.values()))
             response.headers['Cache-Control'] = 'no-store'
             return response
         except Exception:
