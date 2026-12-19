@@ -1,0 +1,36 @@
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from clean_caisse.catalog_garniture_label_migration import NEW_LABEL, rename_catalog_garniture
+
+
+class CatalogGarnitureRenameTest(unittest.TestCase):
+    def test_rename_central_and_both_product_formats_preserves_choice_data(self):
+        data = {
+            'optionLists': {'garniture': [['Avec garniture', 1.5], 'Sans garniture']},
+            'products': [
+                {'name': 'Assiette avec garniture', 'optionSelections': {'garniture': [0, 1]}, 'options': [
+                    {'key': 'central_garniture', 'max': 1, 'choices': [['AVEC  GARNITURE', 1.5], 'Sans garniture']}
+                ]},
+                {'options': [{'title': 'Avec garniture', 'values': [
+                    {'id': 'g-1', 'label': 'avec garniture', 'extraPrice': 2},
+                    {'name': 'Avec garniture maison', 'label': 'Avec garniture', 'price': 3},
+                ]}]},
+            ],
+        }
+        self.assertEqual(rename_catalog_garniture(data), {'central_choices': 1, 'product_choices': 2, 'products': 2})
+        self.assertEqual(data['optionLists']['garniture'], [[NEW_LABEL, 1.5], 'Sans garniture'])
+        self.assertEqual(data['products'][0]['name'], 'Assiette avec garniture')
+        self.assertEqual(data['products'][0]['optionSelections'], {'garniture': [0, 1]})
+        self.assertEqual(data['products'][0]['options'][0]['choices'], [[NEW_LABEL, 1.5], 'Sans garniture'])
+        group = data['products'][1]['options'][0]
+        self.assertEqual(group['title'], 'Avec garniture')
+        self.assertEqual(group['values'][0], {'id': 'g-1', 'label': NEW_LABEL, 'extraPrice': 2})
+        self.assertEqual(group['values'][1]['label'], 'Avec garniture')
+        self.assertEqual(rename_catalog_garniture(data), {'central_choices': 0, 'product_choices': 0, 'products': 0})
+
+
+if __name__ == '__main__':
+    unittest.main()
