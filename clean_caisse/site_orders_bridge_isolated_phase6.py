@@ -85,6 +85,15 @@ def map_site_order_payload(payload):
         customer["postal_code"] = ""
         customer["city"] = ""
 
+    raw_allergy = payload.get("allergy_comment")
+    if raw_allergy is not None and not isinstance(raw_allergy, str):
+        return None, "Commentaire allergies invalide"
+    allergy_comment = (raw_allergy or "").strip()
+    if allergy_comment and (len(allergy_comment) > 400 or "\x00" in allergy_comment):
+        return None, "Commentaire allergies invalide (400 caractères maximum)"
+    if allergy_comment and payload.get("allergy_consent") is not True:
+        return None, "Accord requis pour transmettre le commentaire allergies"
+
     raw_items = payload.get("items")
     if not isinstance(raw_items, list) or not raw_items:
         return None, "Panier vide"
@@ -130,6 +139,8 @@ def map_site_order_payload(payload):
                 if isinstance(payload.get("customer"), dict) else "",
         },
     }
+    if allergy_comment:
+        internal["site_allergy_comment"] = allergy_comment
     return internal, None
 
 
@@ -282,5 +293,6 @@ def register_site_orders_bridge_isolated_phase6(app):
         internal, error = map_site_order_payload(request.get_json(silent=True) or {})
         if error:
             return jsonify({"ok": False, "error": error}), 400
+        internal.pop("site_allergy_comment", None)
         return jsonify({"ok": True, "internal": internal, "writes": False})
 

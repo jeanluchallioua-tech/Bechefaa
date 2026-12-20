@@ -164,6 +164,7 @@ function historyIdentity(o){
         instructions:'Consignes',notes:'Informations client'};
       const text=[
         o.address,[o.postal_code,o.city].filter(Boolean).join(' '),
+        o.site_allergy_comment?'⚠ Allergies : '+o.site_allergy_comment:'',
         o.phone?'Tél. : '+o.phone:'',o.email?'E-mail : '+o.email:'',
         ...Object.entries(labels).map(([key,label])=>(details[key]||o[key])?label+' : '+(details[key]||o[key]):'')
       ].filter(Boolean).join('\n');

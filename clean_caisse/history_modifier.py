@@ -20,6 +20,7 @@ def register_history_modifier(app, db, ensure_order_schema, order_payload):
                 if not row:
                     return jsonify({"ok": False, "error": "Commande introuvable"}), 404
                 order = order_payload(conn, row)
+                order["site_allergy_comment"] = row.get("site_allergy_comment") or ""
                 for key in ("phone", "email", "address", "postal_code", "city"):
                     order[key] = row.get(key) or ""
                 from .epson_epos_network_phase6 import enrich_order_delivery_contact

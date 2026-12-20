@@ -179,6 +179,7 @@ def ensure_order_schema(conn):
     conn.execute("ALTER TABLE caisse_orders ADD COLUMN IF NOT EXISTS discount_amount NUMERIC(12,2) NOT NULL DEFAULT 0")
     conn.execute("ALTER TABLE caisse_orders ADD COLUMN IF NOT EXISTS subtotal_before_discount NUMERIC(12,2) NULL")
     conn.execute("ALTER TABLE caisse_orders ADD COLUMN IF NOT EXISTS coupon_code TEXT NULL")
+    conn.execute("ALTER TABLE caisse_orders ADD COLUMN IF NOT EXISTS site_allergy_comment TEXT NULL")
     conn.execute("ALTER TABLE caisse_orders ADD COLUMN IF NOT EXISTS offline_sync_key TEXT NULL")
     conn.execute("ALTER TABLE caisse_orders ADD COLUMN IF NOT EXISTS table_number INTEGER NULL")
     conn.execute("ALTER TABLE caisse_orders ADD COLUMN IF NOT EXISTS table_label TEXT NULL")
@@ -470,6 +471,10 @@ def create_order():
     customer_address = str(raw_customer.get("address") or "").strip()
     customer_postal_code = str(raw_customer.get("postal_code") or raw_customer.get("postalCode") or "").strip()
     customer_city = str(raw_customer.get("city") or "").strip()
+    allergy_comment = (payload.get("site_allergy_comment") or None) if (
+        request.environ.get("bechefaa.internal_dispatch") == "1"
+        and payload.get("sales_channel") == "SITE"
+    ) else None
 
     try:
         with db() as conn:
@@ -507,13 +512,13 @@ def create_order():
                     """INSERT INTO caisse_orders
                        (id, num, customer_name, phone, email, address, postal_code, city,
                         offline_sync_key, source, table_number, table_label,
-                        payment, status, total, created_at, updated_at)
-                       VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+                        payment, status, total, created_at, updated_at, site_allergy_comment)
+                       VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
                     (
                         order_id, order_num, customer_name, customer_phone, customer_email,
                         customer_address, customer_postal_code, customer_city,
                         offline_sync_key, source, table_number, table_label,
-                        "À ENCAISSER", "Enregistrée", total, now, now,
+                        "À ENCAISSER", "Enregistrée", total, now, now, allergy_comment,
                     ),
                 )
                 conn.execute("""UPDATE caisse_orders SET discount_amount=%s,subtotal_before_discount=%s,manual_discount_percent=%s WHERE id=%s""",
@@ -697,6 +702,17 @@ def orders_history():
     return jsonify({"ok": True, "orders": orders, "count": len(orders)})
 
 
+@app.cli.command("purge-site-allergy-comments")
+def purge_site_allergy_comments():
+    cutoff = int(time.time() * 1000) - 7 * 24 * 60 * 60 * 1000
+    with db() as conn, conn.transaction():
+        conn.execute(
+            "UPDATE caisse_orders SET site_allergy_comment=NULL "
+            "WHERE site_allergy_comment IS NOT NULL AND created_at <= %s",
+            (cutoff,),
+        )
+
+
 @app.get("/api/kitchen/orders")
 def kitchen_orders():
     try:
@@ -704,16 +720,22 @@ def kitchen_orders():
             ensure_order_schema(conn)
             conn.commit()
             rows = conn.execute(
-                """SELECT id, num, customer_name, source, payment, status, total, created_at, updated_at
+                """SELECT id, num, customer_name, source, payment, status, total, created_at, updated_at,
+                          site_allergy_comment
                    FROM caisse_orders
                    WHERE status IN ('À préparer', 'En préparation')
                    ORDER BY updated_at ASC, num ASC
                    LIMIT 100"""
             ).fetchall()
-            orders = [order_payload(conn, row) for row in rows]
+            orders = [
+                {**order_payload(conn, row), "site_allergy_comment": row.get("site_allergy_comment") or ""}
+                for row in rows
+            ]
     except Exception as exc:
         return jsonify({"ok": False, "error": "Cuisine indisponible", "detail": str(exc)}), 500
-    return jsonify({"ok": True, "orders": orders, "count": len(orders)})
+    response = jsonify({"ok": True, "orders": orders, "count": len(orders)})
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 @app.get("/api/catalog/diagnostic/classic-burger")
@@ -892,7 +914,7 @@ def cuisine():
 </style></head><body><div class="top"><b>BÉCHÉFAA • CUISINE</b><a class="navlink" href="/pos">Caisse</a><a class="navlink active" href="/cuisine">Cuisine</a><a class="navlink" href="/historique">Historique</a><span class="spacer"></span><span class="count" id="count">Chargement…</span></div><div class="wrap"><div id="error"></div><div class="grid" id="grid"></div></div><script>
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 function clock(ms){if(!ms)return '';return new Date(Number(ms)).toLocaleTimeString('fr-FR',{hour:'2-digit',minute:'2-digit'})}
-async function load(){try{let r=await fetch('/api/kitchen/orders',{cache:'no-store'}),d=await r.json();if(!r.ok||!d.ok)throw new Error(d.detail||d.error||'Erreur');document.getElementById('count').textContent=d.count+' commande(s)';document.getElementById('error').innerHTML='';document.getElementById('grid').innerHTML=d.orders.length?d.orders.map(o=>`<article class="ticket"><div class="head"><div><div class="num">#${esc(o.num)}</div><div class="meta">${esc(clock(o.updated_at))} • ${esc(o.status)}</div></div><span class="kind">${esc(o.ticket_type)}</span></div><div class="items">${o.items.map(i=>`<div class="item"><b>${esc(i.qty)} × ${esc(i.name)}</b>${i.options_text?`<div class="opts">${esc(i.options_text)}</div>`:''}</div>`).join('')}</div></article>`).join(''):'<div class="empty">Aucune commande à préparer.</div>'}catch(e){document.getElementById('error').innerHTML=`<div class="error">Cuisine indisponible : ${esc(e.message)}</div>`}}load();setInterval(load,5000);
+async function load(){try{let r=await fetch('/api/kitchen/orders',{cache:'no-store'}),d=await r.json();if(!r.ok||!d.ok)throw new Error(d.detail||d.error||'Erreur');document.getElementById('count').textContent=d.count+' commande(s)';document.getElementById('error').innerHTML='';document.getElementById('grid').innerHTML=d.orders.length?d.orders.map(o=>`<article class="ticket"><div class="head"><div><div class="num">#${esc(o.num)}</div><div class="meta">${esc(clock(o.updated_at))} • ${esc(o.status)}</div></div><span class="kind">${esc(o.ticket_type)}</span></div>${o.site_allergy_comment?`<div style="background:#fff0ee;color:#9d261d;padding:10px 12px;margin:10px;border-radius:8px;white-space:pre-wrap;overflow-wrap:anywhere"><strong>Allergies :</strong> ${esc(o.site_allergy_comment)}</div>`:""}<div class="items">${o.items.map(i=>`<div class="item"><b>${esc(i.qty)} × ${esc(i.name)}</b>${i.options_text?`<div class="opts">${esc(i.options_text)}</div>`:''}</div>`).join('')}</div></article>`).join(''):'<div class="empty">Aucune commande à préparer.</div>'}catch(e){document.getElementById('error').innerHTML=`<div class="error">Cuisine indisponible : ${esc(e.message)}</div>`}}load();setInterval(load,5000);
 </script></body></html>'''
     return Response(html, content_type="text/html; charset=utf-8")
 
