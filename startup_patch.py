@@ -43,7 +43,7 @@ let CENTRAL_CATALOG_READY=false;
 
 const CENTRAL_OPTION_DEFS={
  garnitures:{title:"Retirer garniture",required:false,max:30},
- supplements:{title:"Suppléments",required:false,max:0},
+ supplements:{title:"Choix des suppléments",required:false,max:0},
  sauces:{title:"Sauces",required:false,max:3},
  saucesSupp:{title:"Choix des sauces supplémentaire",required:false,max:3},
  cuisson:{title:"Cuisson",required:false,max:1},

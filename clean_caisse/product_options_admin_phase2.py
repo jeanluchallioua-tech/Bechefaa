@@ -28,7 +28,7 @@ def register_product_options_admin_phase2(app, db):
             response.headers['Pragma'] = 'no-cache'
         return response
 
-    LABELS = {'pain':'Pain','poulet':'Poulet','sauces':'Choix des sauces','tender':'Type de tender','cuisson':'Cuisson','viandes':'Viandes','boissons':'Boissons','garnitures':'Sans ingrédients','saucesSupp':'Sauces supplémentaires','supplements':'Suppléments','accompagnements':'Accompagnements'}
+    LABELS = {'pain':'Pain','poulet':'Poulet','sauces':'Choix des sauces','tender':'Type de tender','cuisson':'Cuisson','viandes':'Viandes','boissons':'Boissons','garnitures':'Sans ingrédients','saucesSupp':'Sauces supplémentaires','supplements':'Choix des suppléments','accompagnements':'Accompagnements'}
     def load_catalog():
         with db() as conn: row=conn.execute("SELECT data_json::text AS data_json FROM catalog_admin_v2 WHERE id=1").fetchone()
         if not row: raise RuntimeError('Catalogue catalog_admin_v2 introuvable')
@@ -616,7 +616,7 @@ def register_product_options_admin_phase2(app, db):
   <div id="selected-composition" hidden><strong>Composition</strong><p id="composition-text" aria-live="polite"></p></div>
 </section>
 <div id="status" class="status"></div>
-<div class="card"><h2 style="margin-top:0">Ajouter une nouvelle option</h2><p class="hint">Exemple : groupe « Suppléments », nom « Double bacon », prix 3,00 €.</p><div class="addgrid"><div><label>Groupe</label><select id="add-group"></select></div><div><label>Nom</label><input id="add-name" placeholder="Double bacon"></div><div><label>Prix supplémentaire</label><input id="add-price" type="number" min="0" step="0.01" value="0.00"></div><button class="primary gold" id="add-option" type="button">Ajouter</button></div></div>
+<div class="card"><h2 style="margin-top:0">Ajouter une nouvelle option</h2><p class="hint">Exemple : groupe « Choix des suppléments », nom « Double bacon », prix 3,00 €.</p><div class="addgrid"><div><label>Groupe</label><select id="add-group"></select></div><div><label>Nom</label><input id="add-name" placeholder="Double bacon"></div><div><label>Prix supplémentaire</label><input id="add-price" type="number" min="0" step="0.01" value="0.00"></div><button class="primary gold" id="add-option" type="button">Ajouter</button></div></div>
 <div class="card"><h2 style="margin-top:0">Choix proposés au client</h2><div id="groups" class="groups"><div class="empty">Choisissez d’abord un produit.</div></div><div class="savebar"><button class="secondary" id="apply-family-order" type="button" disabled>Appliquer le modèle à la catégorie</button><button class="primary" id="save" type="button" disabled>Enregistrer les options et l’ordre</button></div></div>
 <details class="advanced"><summary>Gestion avancée (règles, noms et prix)</summary><div class="price-editor"><h3>Modifier le prix d’une option existante</h3><p class="hint">Choisissez le groupe puis l’option. Le nouveau prix sera appliqué à l’option centrale et aux produits qui l’utilisent.</p><div class="price-grid"><div><label>Groupe</label><select id="edit-price-group"></select></div><div><label>Option</label><select id="edit-price-option"></select></div><div><label>Nouveau prix</label><input id="edit-price-value" type="number" min="0" step="0.01" value="0.00"></div><button class="primary gold" id="edit-price-save" type="button">Enregistrer le prix</button></div><div id="edit-price-status" class="price-status"></div></div><iframe src="/administration/options-ajout-test" title="Gestion avancée"></iframe></details>
 </main><script>
