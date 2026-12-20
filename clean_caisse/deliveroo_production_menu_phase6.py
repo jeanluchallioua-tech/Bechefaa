@@ -86,7 +86,9 @@ def production_formulas(menu, markup):
             raise ValueError('Option inattendue dans la Formule Enfant.')
         modifiers[modifier_id]['type']=('product-variation' if modifier_id=='bundle_4_main'
                                         else 'up-sell-existing-items')
-    drinks = modifiers['bundle_2_drink']['item_ids']
+    # The kids menu keeps its drinks even if the Falafel bundle is hidden.
+    drinks = [key for key in ('item_68', 'item_70', 'item_71', 'item_72',
+                              'item_73', 'item_74', 'item_75', 'item_76') if key in items]
     if 'item_76' not in drinks:
         raise ValueError('Capri-Sun absent du choix de boissons.')
     premium = int((Decimal('1.50') * (1 + Decimal(str(markup)) / 100) * 100).quantize(Decimal('1'), rounding=ROUND_HALF_UP))
