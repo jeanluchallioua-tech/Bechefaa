@@ -7,6 +7,18 @@ from decimal import Decimal, InvalidOperation
 from flask import Response, jsonify, request
 
 
+def product_composition(product):
+    for key in ("ingredients", "composition", "description", "desc"):
+        value = product.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+        if isinstance(value, list):
+            ingredients = [item.strip() for item in value if isinstance(item, str) and item.strip()]
+            if ingredients:
+                return ", ".join(ingredients)
+    return ""
+
+
 def register_product_options_admin_phase2(app, db):
     @app.after_request
     def options_fresh_response(response):
@@ -191,7 +203,8 @@ def register_product_options_admin_phase2(app, db):
                     order.append(key);order_norm.append(nk)
             order_pos={str(k).casefold():i for i,k in enumerate(order)}
             groups.sort(key=lambda g: order_pos.get(str(g.get('key') or '').casefold(),9999))
-            return jsonify({'ok':True,'product':{'id':product.get('id'),'name':product.get('name'),'category':product.get('category') or product.get('cat') or ''},'groups':groups,'order':order})
+            return jsonify({'ok':True,'product':{'id':product.get('id'),'name':product.get('name'),'category':product.get('category') or product.get('cat') or '',
+                                         'composition':product_composition(product)},'groups':groups,'order':order})
         except Exception as exc:return jsonify({'ok':False,'error':'Configuration options indisponible','detail':str(exc)}),500
 
     @app.post('/api/admin/simple-product-options/<product_id>')
@@ -591,8 +604,17 @@ def register_product_options_admin_phase2(app, db):
     def options_admin_page():
         return Response(r'''<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>BÉCHÉFAA • Options par produit</title><style>
 *{box-sizing:border-box}body{margin:0;font-family:Arial,sans-serif;background:#f4f5f7;color:#17191c}.top{background:#111;color:#fff;padding:15px 22px}.wrap{max-width:1180px;margin:auto;padding:24px 18px 42px}h1{margin:0 0 6px;font-size:30px}.intro{margin:0 0 18px;color:#667085}.card{background:#fff;border:1px solid #e1e4e8;border-radius:14px;padding:18px;margin:12px 0;box-shadow:0 2px 8px #00000008}.row{display:flex;gap:10px;align-items:end;flex-wrap:wrap}.field{flex:1;min-width:220px}.category-buttons{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}.catbtn{border:1px solid #cfd4dc;background:#fff;color:#20242a;border-radius:10px;padding:10px 14px;font-weight:900;cursor:pointer}.catbtn:hover{border-color:#d6a62d;background:#fffaf0}.catbtn.active{background:#111;color:#fff;border-color:#111}label{display:block;font-weight:800;font-size:13px;margin:0 0 6px}select,input{width:100%;padding:11px;border:1px solid #cfd4dc;border-radius:9px;background:#fff;font-size:15px}.status{margin:10px 0}.ok{background:#eaf7ee;color:#146c3a;border:1px solid #cdebd8;padding:10px 12px;border-radius:9px}.bad{background:#fff0ee;color:#9d261d;border:1px solid #ffd5cf;padding:10px 12px;border-radius:9px}.groups{display:flex;flex-direction:column;gap:12px}.group{border:1px solid #dfe3e8;border-radius:12px;background:#fff;overflow:hidden}.grouphead{display:flex;align-items:center;gap:10px;padding:12px 14px;background:#fafafa;border-bottom:1px solid #e8eaed}.grouphead b{font-size:17px;flex:1}.move{display:flex;gap:6px}.move button{width:38px;height:36px;border:1px solid #cfd4dc;background:#fff;border-radius:8px;font-size:18px;font-weight:900;cursor:pointer}.options{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;padding:12px}.choice{display:flex;align-items:center;gap:9px;border:1px solid #e3e6ea;border-radius:9px;padding:10px;background:#fff;cursor:pointer;min-height:48px}.choice input{width:20px;height:20px;flex:0 0 auto}.choice span{font-weight:700}.choice small{margin-left:auto;color:#8a6b1a;font-weight:800}.drag-handle{cursor:grab;font-size:18px;color:#7b8490;padding:10px;min-width:44px;min-height:44px;display:inline-flex;align-items:center;justify-content:center;touch-action:none;user-select:none;-webkit-user-select:none}.dragging{opacity:.45}.touch-drop-target{outline:3px solid #d99a18;outline-offset:-3px}.group-title{cursor:pointer}.group-title:after{content:' ✎';font-size:12px;color:#8a94a3;font-weight:700}.max-choice-wrap{display:flex;align-items:center;gap:6px;font-size:12px;font-weight:800;color:#667085}.max-choice-wrap input{width:58px;padding:6px 7px;border:1px solid #cfd4dc;border-radius:7px;font-size:14px;text-align:center}.choice.on{background:#fff8e5;border-color:#d9a62b}.savebar{position:sticky;bottom:10px;display:flex;justify-content:flex-end;gap:10px;flex-wrap:wrap;margin-top:16px}.secondary{border:1px solid #111827;border-radius:10px;padding:13px 18px;background:#fff;color:#111827;font-weight:900;font-size:14px;cursor:pointer}.primary{border:0;border-radius:10px;padding:13px 20px;background:#111;color:#fff;font-weight:900;font-size:15px;cursor:pointer;box-shadow:0 5px 14px #0002;transition:background .18s ease,transform .12s ease,box-shadow .18s ease}.primary:active{transform:scale(.98)}.primary.saving{background:#6b7280!important;color:#fff!important}.primary.saved{background:#15803d!important;color:#fff!important;box-shadow:0 0 0 3px rgba(21,128,61,.16),0 5px 14px #0002}.gold{background:#d99a18;color:#111}.addgrid{display:grid;grid-template-columns:1fr 1.3fr 150px auto;gap:9px;align-items:end}.hint{font-size:13px;color:#667085;line-height:1.45}.advanced{margin-top:18px}.advanced summary{cursor:pointer;font-weight:800;color:#667085}.advanced iframe{width:100%;border:0;height:720px;margin-top:10px}.price-editor{background:#fff;border:1px solid #dfe3e8;border-radius:12px;padding:16px;margin-top:12px}.price-editor h3{margin:0 0 6px}.price-grid{display:grid;grid-template-columns:1fr 1.4fr 150px auto;gap:9px;align-items:end}.price-status{margin-top:10px;font-size:13px;font-weight:800}.price-status.good{color:#146c3a}.price-status.err{color:#9d261d}@media(max-width:850px){.price-grid{grid-template-columns:1fr 1fr}}@media(max-width:560px){.price-grid{grid-template-columns:1fr}}.delete-option{margin-left:auto;background:#fff0ee;color:#b42318;border:1px solid #f4b9b4;border-radius:7px;padding:4px 8px;font-weight:900;cursor:pointer}.delete-option:hover{background:#fee4e2}.empty{padding:18px;color:#667085;text-align:center}@media(max-width:850px){.options{grid-template-columns:repeat(2,minmax(0,1fr))}.addgrid{grid-template-columns:1fr 1fr}.addgrid .primary{width:100%}}@media(max-width:560px){.options{grid-template-columns:1fr}.wrap{padding:18px 10px 30px}h1{font-size:25px}.addgrid{grid-template-columns:1fr}}
+.selected-product-card{position:sticky;top:0;z-index:20;padding:12px 16px}
+.selected-product-card:has(#selected-composition[hidden]){position:static}
+#selected-composition{margin-top:8px;padding:8px 10px;border-left:3px solid #d99a18;border-radius:4px;background:#fff8e5;font-size:14px}
+#composition-text{margin:3px 0 0;line-height:1.35;max-height:min(20vh,120px);overflow-y:auto;overflow-wrap:anywhere;white-space:pre-line}
 </style></head><body><div class="top"><b>BÉCHÉFAA • Options & suppléments</b></div><main class="wrap"><h1>Options par produit</h1><p class="intro">Choisissez un produit, cochez simplement les options proposées au client et classez les groupes en faisant glisser les petits traits, avec la souris ou le doigt.</p>
-<div class="card"><label>1. Choisir une catégorie</label><div id="category-buttons" class="category-buttons"></div><div class="field" style="margin-top:14px"><label>2. Choisir un produit</label><select id="product" disabled><option value="">Choisissez d’abord une catégorie…</option></select></div><div id="status" class="status"></div></div>
+<div class="card"><label>1. Choisir une catégorie</label><div id="category-buttons" class="category-buttons"></div></div>
+<section class="card selected-product-card" aria-label="Produit et composition">
+  <div class="field"><label for="product">2. Choisir un produit</label><select id="product" disabled><option value="">Choisissez d’abord une catégorie…</option></select></div>
+  <div id="selected-composition" hidden><strong>Composition</strong><p id="composition-text" aria-live="polite"></p></div>
+</section>
+<div id="status" class="status"></div>
 <div class="card"><h2 style="margin-top:0">Ajouter une nouvelle option</h2><p class="hint">Exemple : groupe « Suppléments », nom « Double bacon », prix 3,00 €.</p><div class="addgrid"><div><label>Groupe</label><select id="add-group"></select></div><div><label>Nom</label><input id="add-name" placeholder="Double bacon"></div><div><label>Prix supplémentaire</label><input id="add-price" type="number" min="0" step="0.01" value="0.00"></div><button class="primary gold" id="add-option" type="button">Ajouter</button></div></div>
 <div class="card"><h2 style="margin-top:0">Choix proposés au client</h2><div id="groups" class="groups"><div class="empty">Choisissez d’abord un produit.</div></div><div class="savebar"><button class="secondary" id="apply-family-order" type="button" disabled>Appliquer le modèle à la catégorie</button><button class="primary" id="save" type="button" disabled>Enregistrer les options et l’ordre</button></div></div>
 <details class="advanced"><summary>Gestion avancée (règles, noms et prix)</summary><div class="price-editor"><h3>Modifier le prix d’une option existante</h3><p class="hint">Choisissez le groupe puis l’option. Le nouveau prix sera appliqué à l’option centrale et aux produits qui l’utilisent.</p><div class="price-grid"><div><label>Groupe</label><select id="edit-price-group"></select></div><div><label>Option</label><select id="edit-price-option"></select></div><div><label>Nouveau prix</label><input id="edit-price-value" type="number" min="0" step="0.01" value="0.00"></div><button class="primary gold" id="edit-price-save" type="button">Enregistrer le prix</button></div><div id="edit-price-status" class="price-status"></div></div><iframe src="/administration/options-ajout-test" title="Gestion avancée"></iframe></details>
@@ -607,8 +629,30 @@ function renderProductSelect(){const select=$('product');if(!currentCategory){se
 function updateFamilyButton(){const btn=$('apply-family-order');btn.textContent=currentCategory?'Appliquer le modèle aux '+currentCategory:'Appliquer le modèle à la catégorie'}
 async function loadProducts(){const d=await j('/api/admin/options-products-list?t='+Date.now());products=d.products||[];renderCategories();renderProductSelect()}
 function render(){if(!groups.length){$('groups').innerHTML='<div class="empty">Aucun groupe d’options disponible.</div>';return}$('groups').innerHTML=groups.map((g,gi)=>'<section class="group" draggable="true" data-group-drag="'+gi+'" data-key="'+E(g.key)+'"><div class="grouphead"><span class="drag-handle" title="Glisser pour déplacer">☰</span><b class="group-title" data-group-rename="'+gi+'" title="Cliquer pour renommer le titre">'+E(g.name)+'</b><label class="max-choice-wrap">Max <input type="number" min="0" max="'+Math.max(0,g.selected.length)+'" value="'+Number(g.max||0)+'" data-group-max="'+gi+'" title="0 = sans limite"></label><span class="hint">'+g.selected.length+' sélectionnée(s)</span></div><div class="options">'+g.options.map((o,oi)=>{const on=g.selected.includes(Number(o.index));return '<div class="choice '+(on?'on':'')+'" draggable="true" data-choice-drag="'+gi+':'+oi+'"><span class="drag-handle" title="Glisser pour déplacer">⋮⋮</span><input type="checkbox" data-gi="'+gi+'" data-index="'+Number(o.index)+'" '+(on?'checked':'')+'><span>'+E(o.name)+'</span>'+(Number(o.price||0)?'<small>+'+Number(o.price).toFixed(2).replace('.',',')+' €</small>':'')+'<button type="button" class="delete-option" data-delete-option="'+gi+':'+oi+'" title="Supprimer cette option">✕</button></div>'}).join('')+'</div></section>').join('')}
-async function loadProduct(){current=$('product').value;if(!current){groups=[];$('save').disabled=true;$('apply-family-order').disabled=true;render();return}status('Chargement…');try{const d=await j('/api/admin/simple-product-options/'+encodeURIComponent(current)+'?t='+Date.now());groups=d.groups||[];$('save').disabled=false;$('apply-family-order').disabled=false;render();status('Configuration de « '+d.product.name+' » chargée.')}catch(e){status(e.message,false)}}
-$('category-buttons').addEventListener('click',e=>{const b=e.target.closest('[data-cat]');if(!b)return;currentCategory=b.dataset.cat||'';current='';groups=[];$('save').disabled=true;$('apply-family-order').disabled=true;renderCategories();renderProductSelect();updateFamilyButton();render();status('Catégorie « '+currentCategory+' » sélectionnée. Choisissez maintenant un produit.')});
+let productLoad=0;
+function showComposition(value){
+ const box=$('selected-composition');
+ box.hidden=value===null;
+ $('composition-text').textContent=value??'';
+}
+async function loadProduct(){
+ const id=$('product').value,load=++productLoad;
+ current=id;groups=[];$('save').disabled=true;$('apply-family-order').disabled=true;render();
+ showComposition(id?'Chargement de la composition…':null);
+ if(!id){status('');return}
+ status('Chargement…');
+ try{
+   const d=await j('/api/admin/simple-product-options/'+encodeURIComponent(id)+'?t='+Date.now());
+   if(load!==productLoad||id!==$('product').value)return;
+   showComposition(d.product.composition||'Composition non renseignée.');
+   groups=d.groups||[];$('save').disabled=false;$('apply-family-order').disabled=false;render();
+   status('Configuration de « '+d.product.name+' » chargée.');
+ }catch(e){
+   if(load!==productLoad||id!==$('product').value)return;
+   showComposition('Composition indisponible.');status(e.message,false);
+ }
+}
+$('category-buttons').addEventListener('click',e=>{const b=e.target.closest('[data-cat]');if(!b)return;currentCategory=b.dataset.cat||'';++productLoad;showComposition(null);current='';groups=[];$('save').disabled=true;$('apply-family-order').disabled=true;renderCategories();renderProductSelect();updateFamilyButton();render();status('Catégorie « '+currentCategory+' » sélectionnée. Choisissez maintenant un produit.')});
 $('product').onchange=loadProduct;
 $('groups').addEventListener('change',e=>{
  const m=e.target.closest('input[data-group-max]');
@@ -788,7 +832,7 @@ $('save').onclick=async()=>{
    await j('/api/admin/simple-product-options/'+encodeURIComponent(productId),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
    const verified=await j('/api/admin/simple-product-options/'+encodeURIComponent(productId)+'?t='+Date.now());
    if(!sameOptionSelection(payload.groups,verified.groups))throw Error('Les options relues ne correspondent pas aux choix enregistrés. Réessayez.');
-   if(current===productId){groups=verified.groups||[];render();status('Options et ordre enregistrés et vérifiés.');}
+   if(current===productId){showComposition(verified.product.composition||'Composition non renseignée.');groups=verified.groups||[];render();status('Options et ordre enregistrés et vérifiés.');}
    btn.classList.remove('saving');btn.classList.add('saved');btn.textContent='Enregistré ✓';
    setTimeout(()=>{btn.classList.remove('saved');btn.textContent=old},1600);
  }catch(e){btn.classList.remove('saving','saved');btn.textContent=old;status(e.message,false)}

@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from clean_caisse.catalog_garniture_label_migration import NEW_LABEL, rename_catalog_garniture
+from clean_caisse.catalog_garniture_label_migration import NEW_LABEL, rename_catalog_garniture, rename_catalog_garniture_group_titles
 
 
 class CatalogGarnitureRenameTest(unittest.TestCase):
@@ -30,6 +30,22 @@ class CatalogGarnitureRenameTest(unittest.TestCase):
         self.assertEqual(group['values'][0], {'id': 'g-1', 'label': NEW_LABEL, 'extraPrice': 2})
         self.assertEqual(group['values'][1]['label'], 'Avec garniture')
         self.assertEqual(rename_catalog_garniture(data), {'central_choices': 0, 'product_choices': 0, 'products': 0})
+
+
+    def test_group_title_and_product_overrides_use_same_label(self):
+        key = 'custom_1788381405465'
+        group = {'key': 'central_'+key, 'title': 'Avec garniture',
+                 'choices': [['Tomate', 0]], 'max': 1}
+        product = {'optionGroupTitles': {key: 'Avec garniture', 'other': 'Sans garniture'},
+                   'optionSelections': {key: [0]}, 'options': [group]}
+        data = {'products': [product], 'optionListDefs': {key: {'label': 'Avec garniture'}}}
+        self.assertEqual(rename_catalog_garniture_group_titles(data), 3)
+        self.assertEqual(product['optionGroupTitles'], {key: NEW_LABEL, 'other': 'Sans garniture'})
+        self.assertEqual(data['optionListDefs'][key]['label'], NEW_LABEL)
+        self.assertEqual(group, {'key': 'central_'+key, 'title': NEW_LABEL,
+                                'choices': [['Tomate', 0]], 'max': 1})
+        self.assertEqual(product['optionSelections'][key], [0])
+        self.assertEqual(rename_catalog_garniture_group_titles(data), 0)
 
 
 if __name__ == '__main__':

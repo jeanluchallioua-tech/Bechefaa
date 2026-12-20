@@ -3,7 +3,7 @@ import json
 import os
 import time
 
-CHANGE = "2026-12-19-option-garniture-supplementaire"
+CHANGE = "2026-12-20-groupe-garniture-supplementaire"
 PRODUCTION_APP = "app_5361da4b-062c-4185-99a5-0fbccc1c4cd4"
 NEW_LABEL = "Avec garniture supplémentaire"
 
@@ -53,6 +53,33 @@ def rename_catalog_garniture(data):
     return {"central_choices": central, "product_choices": choices_changed, "products": products_changed}
 
 
+def rename_catalog_garniture_group_titles(data):
+    def rename_fields(mapping, keys):
+        changed = 0
+        for key in keys:
+            if _old_label(mapping.get(key)):
+                mapping[key] = NEW_LABEL
+                changed += 1
+        return changed
+
+    count = 0
+    definitions = data.get("optionListDefs")
+    if isinstance(definitions, dict):
+        for entry in definitions.values():
+            if isinstance(entry, dict):
+                count += rename_fields(entry, ("title", "label", "name"))
+    for product in data.get("products") or []:
+        if not isinstance(product, dict):
+            continue
+        titles = product.get("optionGroupTitles")
+        if isinstance(titles, dict):
+            count += rename_fields(titles, titles.keys())
+        for group in product.get("options") or []:
+            if isinstance(group, dict):
+                count += rename_fields(group, ("title", "label", "name"))
+    return count
+
+
 def apply_catalog_garniture_migration(app, db):
     if os.environ.get("CC_APP_ID") != PRODUCTION_APP:
         return
@@ -71,7 +98,8 @@ def apply_catalog_garniture_migration(app, db):
                 return
             data = json.loads(row["data_json"])
             counts = rename_catalog_garniture(data)
-            if counts["central_choices"] or counts["product_choices"]:
+            counts["group_titles"] = rename_catalog_garniture_group_titles(data)
+            if any(counts.values()):
                 conn.execute("UPDATE catalog_admin_v2 SET data_json=%s::jsonb, updated_at=%s WHERE id=1",
                              (json.dumps(data, ensure_ascii=False), time.time_ns() // 1_000_000))
             conn.execute("INSERT INTO bechefaa_catalog_data_changes(change_id,summary) VALUES(%s,%s::jsonb)",
