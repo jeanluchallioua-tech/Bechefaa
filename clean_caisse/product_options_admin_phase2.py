@@ -5,6 +5,7 @@ import json
 import time
 from decimal import Decimal, InvalidOperation
 from flask import Response, jsonify, request
+from .option_group_price_display import OPTION_GROUP_PRICE_DISPLAY_JS
 
 
 def product_composition(product):
@@ -628,7 +629,8 @@ function renderCategories(){const cats=categoryList();$('category-buttons').inne
 function renderProductSelect(){const select=$('product');if(!currentCategory){select.disabled=true;select.innerHTML='<option value="">Choisissez d’abord une catégorie…</option>';return}const rows=products.filter(p=>String(p.category||'')===currentCategory);select.disabled=false;select.innerHTML='<option value="">Choisir un produit de '+E(currentCategory)+'…</option>'+rows.map(p=>'<option value="'+E(p.id)+'">'+E(p.name)+'</option>').join('')}
 function updateFamilyButton(){const btn=$('apply-family-order');btn.textContent=currentCategory?'Appliquer le modèle aux '+currentCategory:'Appliquer le modèle à la catégorie'}
 async function loadProducts(){const d=await j('/api/admin/options-products-list?t='+Date.now());products=d.products||[];renderCategories();renderProductSelect()}
-function render(){if(!groups.length){$('groups').innerHTML='<div class="empty">Aucun groupe d’options disponible.</div>';return}$('groups').innerHTML=groups.map((g,gi)=>'<section class="group" draggable="true" data-group-drag="'+gi+'" data-key="'+E(g.key)+'"><div class="grouphead"><span class="drag-handle" title="Glisser pour déplacer">☰</span><b class="group-title" data-group-rename="'+gi+'" title="Cliquer pour renommer le titre">'+E(g.name)+'</b><label class="max-choice-wrap">Max <input type="number" min="0" max="'+Math.max(0,g.selected.length)+'" value="'+Number(g.max||0)+'" data-group-max="'+gi+'" title="0 = sans limite"></label><span class="hint">'+g.selected.length+' sélectionnée(s)</span></div><div class="options">'+g.options.map((o,oi)=>{const on=g.selected.includes(Number(o.index));return '<div class="choice '+(on?'on':'')+'" draggable="true" data-choice-drag="'+gi+':'+oi+'"><span class="drag-handle" title="Glisser pour déplacer">⋮⋮</span><input type="checkbox" data-gi="'+gi+'" data-index="'+Number(o.index)+'" '+(on?'checked':'')+'><span>'+E(o.name)+'</span>'+(Number(o.price||0)?'<small>+'+Number(o.price).toFixed(2).replace('.',',')+' €</small>':'')+'<button type="button" class="delete-option" data-delete-option="'+gi+':'+oi+'" title="Supprimer cette option">✕</button></div>'}).join('')+'</div></section>').join('')}
+__OPTION_GROUP_PRICE_DISPLAY_JS__
+function render(){if(!groups.length){$('groups').innerHTML='<div class="empty">Aucun groupe d’options disponible.</div>';return}$('groups').innerHTML=groups.map((g,gi)=>{const commonPrice=uniformSaucePrice(g.name,g.options.map(o=>Number(o.price)));return '<section class="group" draggable="true" data-group-drag="'+gi+'" data-key="'+E(g.key)+'"><div class="grouphead"><span class="drag-handle" title="Glisser pour déplacer">☰</span><b class="group-title" data-group-rename="'+gi+'" title="Cliquer pour renommer le titre">'+E(g.name+commonPrice)+'</b><label class="max-choice-wrap">Max <input type="number" min="0" max="'+Math.max(0,g.selected.length)+'" value="'+Number(g.max||0)+'" data-group-max="'+gi+'" title="0 = sans limite"></label><span class="hint">'+g.selected.length+' sélectionnée(s)</span></div><div class="options">'+g.options.map((o,oi)=>{const on=g.selected.includes(Number(o.index));return '<div class="choice '+(on?'on':'')+'" draggable="true" data-choice-drag="'+gi+':'+oi+'"><span class="drag-handle" title="Glisser pour déplacer">⋮⋮</span><input type="checkbox" data-gi="'+gi+'" data-index="'+Number(o.index)+'" '+(on?'checked':'')+'><span>'+E(o.name)+'</span>'+(!commonPrice&&Number(o.price||0)?'<small>+'+Number(o.price).toFixed(2).replace('.',',')+' €</small>':'')+'<button type="button" class="delete-option" data-delete-option="'+gi+':'+oi+'" title="Supprimer cette option">✕</button></div>'}).join('')+'</div></section>'}).join('')}
 let productLoad=0;
 function showComposition(value){
  const box=$('selected-composition');
@@ -865,5 +867,5 @@ $('edit-price-save').onclick=async()=>{
  finally{$('edit-price-save').disabled=false}
 };
 (async()=>{try{await Promise.all([loadProducts(),loadAddGroups()]);status('Choisissez une catégorie, puis un produit à configurer.')}catch(e){status(e.message,false)}})();
-</script></body></html>''',content_type='text/html; charset=utf-8')
+</script></body></html>'''.replace('__OPTION_GROUP_PRICE_DISPLAY_JS__', OPTION_GROUP_PRICE_DISPLAY_JS),content_type='text/html; charset=utf-8')
 

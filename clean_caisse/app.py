@@ -14,6 +14,8 @@ ImageFile.LOAD_TRUNCATED_IMAGES = True
 import psycopg
 from psycopg.rows import dict_row
 
+from .option_group_price_display import OPTION_GROUP_PRICE_DISPLAY_JS
+
 DATABASE_URL = os.getenv("POSTGRESQL_ADDON_URI") or os.getenv("DATABASE_URL")
 
 app = Flask(__name__)
@@ -766,7 +768,8 @@ function selectedForGroup(gi){return Object.keys(selections).filter(k=>k.startsW
 function totalExtra(){let total=0;currentGroups.forEach((g,gi)=>{let info=groupInfo(g,gi);info.vals.forEach((v,vi)=>{if(selections[selectionKey(gi,vi)])total+=optionInfo(v).price})});return total}
 function selectedOptions(){let out=[];currentGroups.forEach((g,gi)=>{let info=groupInfo(g,gi);info.vals.forEach((v,vi)=>{if(selections[selectionKey(gi,vi)]){let oi=optionInfo(v);out.push({group:info.name,name:oi.name,price:oi.price})}})});return out}
 function requiredMissing(){return currentGroups.some((g,gi)=>{let info=groupInfo(g,gi);return info.required&&selectedForGroup(gi).length===0})}
-function renderOptions(){if(!currentProduct)return;let base=Number(currentProduct.price||0),extra=totalExtra();let picked=selectedOptions();let summary=`<div class="selection-summary"><b>Sélection en cours</b>${picked.length?esc(picked.map(x=>x.name).join(' • ')):'Aucune option sélectionnée'}<div class="selection-price">${(base+extra).toFixed(2).replace('.',',')} €</div></div>`;let groups=currentGroups.map((g,gi)=>{let info=groupInfo(g,gi);let rule=[];if(info.required)rule.push('obligatoire');if(info.max===1)rule.push('1 choix');else if(info.max>1)rule.push(info.max+' choix max');let vals=info.vals.map((v,vi)=>{let oi=optionInfo(v),key=selectionKey(gi,vi),sel=!!selections[key];return `<button class="opt-value ${sel?'selected':''}" data-gi="${gi}" data-vi="${vi}"><span>${sel?'✓ ':''}${esc(oi.name)}</span><span>${oi.price?('+'+oi.price.toFixed(2).replace('.',',')+' €'):''}</span></button>`}).join('');return `<div class="opt-group"><div class="opt-head"><b>${esc(info.name)}</b><span class="rule">${esc(rule.join(' • '))}</span></div>${vals||'<div class="empty">Aucune valeur</div>'}</div>`}).join('');document.getElementById('options').innerHTML=summary+groups+`<button class="action add" data-action="add-current">Ajouter à la commande</button>`}
+__OPTION_GROUP_PRICE_DISPLAY_JS__
+function renderOptions(){if(!currentProduct)return;let base=Number(currentProduct.price||0),extra=totalExtra();let picked=selectedOptions();let summary=`<div class="selection-summary"><b>Sélection en cours</b>${picked.length?esc(picked.map(x=>x.name).join(' • ')):'Aucune option sélectionnée'}<div class="selection-price">${(base+extra).toFixed(2).replace('.',',')} €</div></div>`;let groups=currentGroups.map((g,gi)=>{let info=groupInfo(g,gi);const commonPrice=uniformSaucePrice(info.name,info.vals.map(v=>optionInfo(v).price));let rule=[];if(info.required)rule.push('obligatoire');if(info.max===1)rule.push('1 choix');else if(info.max>1)rule.push(info.max+' choix max');let vals=info.vals.map((v,vi)=>{let oi=optionInfo(v),key=selectionKey(gi,vi),sel=!!selections[key];return `<button class="opt-value ${sel?'selected':''}" data-gi="${gi}" data-vi="${vi}"><span>${sel?'✓ ':''}${esc(oi.name)}</span>${!commonPrice&&oi.price?('<span>+'+oi.price.toFixed(2).replace('.',',')+' €</span>'):''}</button>`}).join('');return `<div class="opt-group"><div class="opt-head"><b>${esc(info.name+commonPrice)}</b><span class="rule">${esc(rule.join(' • '))}</span></div>${vals||'<div class="empty">Aucune valeur</div>'}</div>`}).join('');document.getElementById('options').innerHTML=summary+groups+`<button class="action add" data-action="add-current">Ajouter à la commande</button>`}
 function toggleOption(gi,vi){let info=groupInfo(currentGroups[gi],gi),key=selectionKey(gi,vi),was=!!selections[key];if(was){delete selections[key];renderOptions();return}if(info.max===1){selectedForGroup(gi).forEach(k=>delete selections[k])}else if(info.max>1&&selectedForGroup(gi).length>=info.max){return}selections[key]=true;renderOptions()}
 function showOptions(id,name){document.getElementById('side-title').textContent='Options • '+name;document.getElementById('options').innerHTML='<div class="empty">Chargement…</div>';selections={};fetch('/api/catalog/product/'+encodeURIComponent(id)+'/options').then(r=>r.json()).then(d=>{if(!d.ok){document.getElementById('options').innerHTML='<div class="empty">Produit introuvable.</div>';return}currentProduct=d.product||{id:id,name:name,price:0};currentGroups=Array.isArray(d.groups)?d.groups:[];renderOptions()}).catch(()=>{document.getElementById('options').innerHTML='<div class="empty">Impossible de lire les options.</div>'})}
 function addCurrent(){if(!currentProduct)return;if(requiredMissing()){document.getElementById('order-message').innerHTML='<div class="error">Sélectionnez les options obligatoires.</div>';return}let opts=selectedOptions(),unit=Number(currentProduct.price||0)+totalExtra();ORDER.push({line_id:'line-'+Date.now()+'-'+Math.random().toString(16).slice(2),product_id:String(currentProduct.id||''),name:String(currentProduct.name||''),qty:1,unit_price:Number(unit.toFixed(2)),options:opts});document.getElementById('order-message').innerHTML='';selections={};renderOptions();renderOrder()}
@@ -879,7 +882,7 @@ if('serviceWorker' in navigator){
 })();
 </script>
 </body></html>'''
-    return Response(html, content_type="text/html; charset=utf-8")
+    return Response(html.replace("__OPTION_GROUP_PRICE_DISPLAY_JS__", OPTION_GROUP_PRICE_DISPLAY_JS), content_type="text/html; charset=utf-8")
 
 
 @app.get("/cuisine")
