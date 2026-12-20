@@ -669,6 +669,36 @@ border-radius:8px;padding:7px 10px;font:700 11px Arial,sans-serif;box-shadow:0 2
      if(!answer||!['true','1'].includes(answer.getAttribute('success')))throw Error('Epson : réponse non confirmée');
    }finally{clearTimeout(timer);}
  }
+ let directProbe=null,directProbeAfter=0,directPortInTab=null;
+ function preparedPort(c){
+   if(!c||!validDirectHost(c.host))return null;
+   return verifiedPort(c)||(directPortInTab?.printer===directConfigKey(c)?directPortInTab.port:null);
+ }
+ async function probeSiteDirect(c){
+   if(!validDirectHost(c?.host))return null;
+   for(const port of [443,8143]){
+     try{
+       // A connectivity check carries no order data and prints nothing.
+       await sendDirect(c,port,emptyEpos);
+       directPortInTab={printer:directConfigKey(c),port};
+       try{localStorage.setItem(directKey,JSON.stringify(directPortInTab))}catch(_){}
+       return port;
+     }catch(_){}
+   }
+   return null;
+ }
+ async function prepareSiteDirectPrint(){
+   if(!android||window.location.pathname!=='/pos')return null;
+   if(preparedPort(cfg))return preparedPort(cfg);
+   if(directProbe)return directProbe;
+   if(Date.now()<directProbeAfter)return null;
+   directProbe=(async()=>{
+     try{return await probeSiteDirect(await getConfig());}
+     catch(_){return null;}
+     finally{directProbeAfter=Date.now()+90000;directProbe=null;}
+   })();
+   return directProbe;
+ }
  function installDirectSetup(c, retry=false){
    if(!android||window.location.pathname!=='/pos')return;
    if(verifiedPort(c)&&!retry){status('ok','Epson : impression directe activée');return;}
@@ -682,15 +712,11 @@ border-radius:8px;padding:7px 10px;font:700 11px Arial,sans-serif;box-shadow:0 2
      button.disabled=true;
      status('work','Epson : connexion directe en cours (sans ticket)…');
      try{
-       let port=null;
-       for(const candidate of [443,8143]){
-         try{await sendDirect(c,candidate,emptyEpos);port=candidate;break;}catch(_){}
-       }
+       const port=await probeSiteDirect(c);
        if(!port)throw Error('Imprimante inaccessible en HTTPS');
-       localStorage.setItem(directKey,JSON.stringify({printer:directConfigKey(c),port}));
-       if(!verifiedPort(c))throw Error('Réglage non mémorisé sur la tablette');
        status('ok','Epson : impression directe activée pour le site');
        button.remove();
+       window.dispatchEvent(new Event('bechefaa:print-return'));
      }catch(_){
        status('err','Epson : connexion directe indisponible • méthode habituelle conservée');
        button.disabled=false;
@@ -706,6 +732,11 @@ border-radius:8px;padding:7px 10px;font:700 11px Arial,sans-serif;box-shadow:0 2
      await sendDirect(cfg,port,await r.text());
    }catch(error){
      status('err','Epson : envoi direct non confirmé');
+     // Do not resend a ticket after an ambiguous response. Only invalidate the
+     // route so a future order can discover the connection again.
+     directPortInTab=null;
+     directProbeAfter=0;
+     try{localStorage.removeItem(directKey)}catch(_){}
      installDirectSetup(cfg,true);
      throw error;
    }
@@ -745,8 +776,10 @@ border-radius:8px;padding:7px 10px;font:700 11px Arial,sans-serif;box-shadow:0 2
  async function printOrderPack(orderId, options){
    if(!orderId)return true;
    if(android){
-     const port=options?.autoPaidSite===true?verifiedPort(cfg):null;
-     if(port)return printSiteDirect(orderId,port);
+     if(options?.autoPaidSite===true){
+       const port=preparedPort(cfg)||await prepareSiteDirectPrint();
+       if(port)return printSiteDirect(orderId,port);
+     }
      if(options?.onlyDirect===true)return 'direct-unavailable';
      return printNavigation('order-pack',orderId,null,options?.incomingSite===true);
    }
@@ -779,7 +812,8 @@ border-radius:8px;padding:7px 10px;font:700 11px Arial,sans-serif;box-shadow:0 2
  }
 
  window.bechefaaPrintOrderPack=printOrderPack;
- window.bechefaaSiteDirectPrintReady=()=>android&&Boolean(verifiedPort(cfg));
+ window.bechefaaSiteDirectPrintReady=()=>android&&Boolean(preparedPort(cfg));
+ window.bechefaaPrepareSiteDirectPrint=prepareSiteDirectPrint;
 
  async function printKitchen(orderId){
    if(!orderId)return true;

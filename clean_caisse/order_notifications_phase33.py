@@ -202,18 +202,34 @@ def register_order_notifications_phase33(app, db):
  const SITE_ATTEMPT_KEY='bechefaa_site_print_attempt_v1';
  function readSiteAttempts(){
    try{
-     const list=JSON.parse(sessionStorage.getItem(SITE_ATTEMPT_KEY)||'[]');
-     return Array.isArray(list)?list.filter(x=>x?.id&&Date.now()-x.at<2*60*60*1000):[];
+     const previous=sessionStorage.getItem(SITE_ATTEMPT_KEY);
+     let saved=null;try{saved=localStorage.getItem(SITE_ATTEMPT_KEY)}catch(_){}
+     const entries=new Map();
+     for(const raw of [saved,previous]){
+       const list=JSON.parse(raw||'[]');
+       if(!Array.isArray(list))continue;
+       for(const entry of list)if(entry?.id&&Date.now()-entry.at<2*60*60*1000){
+         if(!entries.has(entry.id)||entry.at>=entries.get(entry.id).at)entries.set(entry.id,entry);
+       }
+     }
+     return [...entries.values()].sort((a,b)=>a.at-b.at);
    }catch(_){return []}
  }
  function saveSiteAttempt(id, value){
    const list=readSiteAttempts().filter(x=>x.id!==id);
    if(value)list.push(value);
-   try{sessionStorage.setItem(SITE_ATTEMPT_KEY,JSON.stringify(list.slice(-20)))}catch(_){}
+   const serialized=JSON.stringify(list.slice(-20));
+   try{
+     localStorage.setItem(SITE_ATTEMPT_KEY,serialized);
+     sessionStorage.removeItem(SITE_ATTEMPT_KEY);
+   }catch(_){try{sessionStorage.setItem(SITE_ATTEMPT_KEY,serialized)}catch(_){}}
+ }
+ function pendingSitePrintRecovery(){
+   return readSiteAttempts().find(entry=>!entry.inFlight||Date.now()-entry.at>=20000);
  }
  function updateSitePrintRecovery(){
    if(!PRINT_ENABLED||PAGE!=='pos')return;
-   const attempt=readSiteAttempts()[0];
+   const attempt=pendingSitePrintRecovery();
    let box=document.getElementById('bechefaa-site-print-recovery');
    const show=attempt&&attempt.id&&Date.now()-attempt.at<2*60*60*1000&&!printing;
    if(!show){if(box)box.hidden=true;return;}
@@ -221,7 +237,7 @@ def register_order_notifications_phase33(app, db):
      box=document.createElement('button');box.type='button';box.id='bechefaa-site-print-recovery';
      box.style.cssText='position:fixed;right:12px;bottom:78px;max-width:90vw;z-index:2147482999;padding:12px;background:#ffe79e;color:#111;border:1px solid #886100;border-radius:8px;font-weight:bold';
      box.onclick=()=>{
-       const current=readSiteAttempts()[0];
+       const current=pendingSitePrintRecovery();
        if(!current||printing)return;
        if(cashierBusy()){box.textContent='Terminez le panier avant de relancer les tickets';return;}
        if(!window.confirm('Les deux tickets sont-ils toujours manquants ?'))return;
@@ -237,11 +253,10 @@ def register_order_notifications_phase33(app, db):
    if(query.get('site_print_order')&&query.get('epson')==='success')saveSiteAttempt(query.get('site_print_order'),null);
  }
  function launchIncomingPack(id, site, num, autoPaidSite=false, onlyDirect=false){
-   if(site)saveSiteAttempt(id,{id,num:num||readSiteAttempts().find(x=>x.id===id)?.num,at:Date.now()});
    if(typeof window.bechefaaPrintOrderPack!=='function'){
-     if (site) updateSitePrintRecovery();
      return;
    }
+   if(site)saveSiteAttempt(id,{id,num:num||readSiteAttempts().find(x=>x.id===id)?.num,at:Date.now(),inFlight:true});
    printing=true;
    directInFlight=autoPaidSite;
    const printed=printReservations();
@@ -270,6 +285,7 @@ def register_order_notifications_phase33(app, db):
      directInFlight=false;
      const current=printReservations();
      if(!site){delete current[id];safeSet(INCOMING_PRINT_KEY,JSON.stringify(current));}
+     else saveSiteAttempt(id,{id,num:num||readSiteAttempts().find(x=>x.id===id)?.num,at:Date.now()});
      printing=false;updateSitePrintRecovery();
      const el=ensureSiteNotice();if(el){el.textContent='Impression impossible — commande conservée';el.classList.add('show');}
    }
@@ -329,7 +345,13 @@ def register_order_notifications_phase33(app, db):
    if(!candidates.length)return;
    if(cashierBusy()){
      for(const order of candidates)if(!canPrintWhileBusy(order))rememberDeferred(order.id);
-     if(!candidates.some(canPrintWhileBusy))return;
+     if(!candidates.some(canPrintWhileBusy)){
+       // Only probe the printer, never hand off to Android over an active cart.
+       if(candidates.some(o=>notificationChannel(o)==='site'&&o.payment_status==='PAYÉE')){
+         window.bechefaaPrepareSiteDirectPrint?.();
+       }
+       return;
+     }
    }
    printTimer=setTimeout(()=>{
      printTimer=null;
