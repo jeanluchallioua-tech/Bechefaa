@@ -6,6 +6,7 @@ import unicodedata
 
 CHANGE = "2026-12-20-groupe-garniture-supplementaire"
 GROUP_TITLES_CHANGE = "2026-12-20-titres-ingredients-et-sauces"
+WITHOUT_GARNISH_CHANGE = "2026-12-20-sans-garnitures-vers-sans-ingredients"
 PRODUCTION_APP = "app_5361da4b-062c-4185-99a5-0fbccc1c4cd4"
 NEW_LABEL = "Avec garniture supplémentaire"
 
@@ -76,6 +77,15 @@ def rename_ingredient_and_sauce_group_titles(data):
     return {"group_titles": _rename_group_titles(data, new_label)}
 
 
+def rename_without_garnish_group_titles(data):
+    def new_label(value):
+        if isinstance(value, str) and " ".join(value.split()).casefold() == "sans garnitures":
+            return "Sans ingrédients"
+        return None
+
+    return {"group_titles": _rename_group_titles(data, new_label)}
+
+
 def _rename_group_titles(data, new_label):
     def rename_fields(mapping, keys):
         changed = 0
@@ -115,6 +125,7 @@ def apply_catalog_garniture_migration(app, db):
         return
     _apply(app, db, CHANGE, _rename_original_garniture)
     _apply(app, db, GROUP_TITLES_CHANGE, rename_ingredient_and_sauce_group_titles)
+    _apply(app, db, WITHOUT_GARNISH_CHANGE, rename_without_garnish_group_titles)
 
 
 def _apply(app, db, change, rename):
