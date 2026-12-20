@@ -27,7 +27,7 @@ def register_product_options_admin_phase2(app, db):
             response.headers['Pragma'] = 'no-cache'
         return response
 
-    LABELS = {'pain':'Pain','poulet':'Poulet','sauces':'Sauces','tender':'Type de tender','cuisson':'Cuisson','viandes':'Viandes','boissons':'Boissons','garnitures':'Garnitures','saucesSupp':'Sauces supplémentaires','supplements':'Suppléments','accompagnements':'Accompagnements'}
+    LABELS = {'pain':'Pain','poulet':'Poulet','sauces':'Choix des sauces','tender':'Type de tender','cuisson':'Cuisson','viandes':'Viandes','boissons':'Boissons','garnitures':'Sans ingrédients','saucesSupp':'Sauces supplémentaires','supplements':'Suppléments','accompagnements':'Accompagnements'}
     def load_catalog():
         with db() as conn: row=conn.execute("SELECT data_json::text AS data_json FROM catalog_admin_v2 WHERE id=1").fetchone()
         if not row: raise RuntimeError('Catalogue catalog_admin_v2 introuvable')

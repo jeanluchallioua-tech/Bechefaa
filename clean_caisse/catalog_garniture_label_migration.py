@@ -2,8 +2,10 @@
 import json
 import os
 import time
+import unicodedata
 
 CHANGE = "2026-12-20-groupe-garniture-supplementaire"
+GROUP_TITLES_CHANGE = "2026-12-20-titres-ingredients-et-sauces"
 PRODUCTION_APP = "app_5361da4b-062c-4185-99a5-0fbccc1c4cd4"
 NEW_LABEL = "Avec garniture supplémentaire"
 
@@ -54,11 +56,33 @@ def rename_catalog_garniture(data):
 
 
 def rename_catalog_garniture_group_titles(data):
+    return _rename_group_titles(data, lambda value: NEW_LABEL if _old_label(value) else None)
+
+
+def rename_ingredient_and_sauce_group_titles(data):
+    replacements = {
+        "choix des ingredients": "Choix des ingrédients en plus",
+        "garnitures": "Sans ingrédients",
+        "sauces": "Choix des sauces",
+    }
+
+    def new_label(value):
+        if not isinstance(value, str):
+            return None
+        folded = unicodedata.normalize("NFD", " ".join(value.split()).casefold())
+        folded = "".join(c for c in folded if not unicodedata.combining(c))
+        return replacements.get(folded)
+
+    return {"group_titles": _rename_group_titles(data, new_label)}
+
+
+def _rename_group_titles(data, new_label):
     def rename_fields(mapping, keys):
         changed = 0
         for key in keys:
-            if _old_label(mapping.get(key)):
-                mapping[key] = NEW_LABEL
+            replacement = new_label(mapping.get(key))
+            if replacement:
+                mapping[key] = replacement
                 changed += 1
         return changed
 
@@ -80,32 +104,42 @@ def rename_catalog_garniture_group_titles(data):
     return count
 
 
+def _rename_original_garniture(data):
+    counts = rename_catalog_garniture(data)
+    counts["group_titles"] = rename_catalog_garniture_group_titles(data)
+    return counts
+
+
 def apply_catalog_garniture_migration(app, db):
     if os.environ.get("CC_APP_ID") != PRODUCTION_APP:
         return
+    _apply(app, db, CHANGE, _rename_original_garniture)
+    _apply(app, db, GROUP_TITLES_CHANGE, rename_ingredient_and_sauce_group_titles)
+
+
+def _apply(app, db, change, rename):
     try:
         # Worker startups can overlap. The migration and its marker commit together.
         with db() as conn, conn.transaction():
             conn.execute("SET LOCAL lock_timeout = '2s'")
-            conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (CHANGE,))
+            conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (change,))
             conn.execute("""CREATE TABLE IF NOT EXISTS bechefaa_catalog_data_changes (
                 change_id TEXT PRIMARY KEY, summary JSONB NOT NULL, applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
             )""")
-            if conn.execute("SELECT 1 FROM bechefaa_catalog_data_changes WHERE change_id=%s", (CHANGE,)).fetchone():
+            if conn.execute("SELECT 1 FROM bechefaa_catalog_data_changes WHERE change_id=%s", (change,)).fetchone():
                 return
             row = conn.execute("SELECT data_json::text AS data_json FROM catalog_admin_v2 WHERE id=1 FOR UPDATE").fetchone()
             if not row:
                 return
             data = json.loads(row["data_json"])
-            counts = rename_catalog_garniture(data)
-            counts["group_titles"] = rename_catalog_garniture_group_titles(data)
+            counts = rename(data)
             if any(counts.values()):
                 conn.execute("UPDATE catalog_admin_v2 SET data_json=%s::jsonb, updated_at=%s WHERE id=1",
                              (json.dumps(data, ensure_ascii=False), time.time_ns() // 1_000_000))
             conn.execute("INSERT INTO bechefaa_catalog_data_changes(change_id,summary) VALUES(%s,%s::jsonb)",
-                         (CHANGE, json.dumps(counts)))
-        app.logger.info("Renommage garniture dans le catalogue : %s", counts)
+                         (change, json.dumps(counts)))
+        app.logger.info("Renommage catalogue %s : %s", change, counts)
     except Exception:
-        app.logger.exception("Le renommage garniture n’a pas pu être appliqué.")
+        app.logger.exception("Le renommage catalogue %s n’a pas pu être appliqué.", change)
 
 

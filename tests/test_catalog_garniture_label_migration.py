@@ -5,6 +5,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from clean_caisse.catalog_garniture_label_migration import NEW_LABEL, rename_catalog_garniture, rename_catalog_garniture_group_titles
 
+from clean_caisse.catalog_garniture_label_migration import rename_ingredient_and_sauce_group_titles
+
 
 class CatalogGarnitureRenameTest(unittest.TestCase):
     def test_rename_central_and_both_product_formats_preserves_choice_data(self):
@@ -46,6 +48,33 @@ class CatalogGarnitureRenameTest(unittest.TestCase):
                                 'choices': [['Tomate', 0]], 'max': 1})
         self.assertEqual(product['optionSelections'][key], [0])
         self.assertEqual(rename_catalog_garniture_group_titles(data), 0)
+
+
+    def test_ingredient_and_sauce_labels_only_change_group_titles(self):
+        product = {
+            'name': 'Sauces',
+            'site_visible': False,
+            'optionGroupTitles': {'x': 'choix  des ingredients', 'sauces': 'Sauces'},
+            'optionSelections': {'sauces': [0]},
+            'options': [
+                {'title': 'CHOIX DES INGRÉDIENTS', 'choices': [['Sauces', 1.5]]},
+                {'name': 'Garnitures', 'choices': ['Nature'], 'max': 1},
+                {'label': 'Sauces supplémentaires', 'choices': ['Sauce américaine']},
+            ],
+        }
+        data = {'products': [product], 'optionLists': {'sauces': ['Garnitures']},
+                'optionListDefs': {'sauces': {'title': 'Sauces'}}}
+        self.assertEqual(rename_ingredient_and_sauce_group_titles(data), {'group_titles': 5})
+        self.assertEqual(product['optionGroupTitles'], {
+            'x': 'Choix des ingrédients en plus', 'sauces': 'Choix des sauces'})
+        self.assertEqual(product['options'][0], {
+            'title': 'Choix des ingrédients en plus', 'choices': [['Sauces', 1.5]]})
+        self.assertEqual(product['options'][1]['name'], 'Sans ingrédients')
+        self.assertEqual(product['options'][2]['label'], 'Sauces supplémentaires')
+        self.assertEqual(product['name'], 'Sauces')
+        self.assertEqual(product['optionSelections'], {'sauces': [0]})
+        self.assertEqual(data['optionLists'], {'sauces': ['Garnitures']})
+        self.assertEqual(rename_ingredient_and_sauce_group_titles(data), {'group_titles': 0})
 
 
 if __name__ == '__main__':
