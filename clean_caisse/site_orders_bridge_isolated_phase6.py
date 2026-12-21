@@ -131,6 +131,8 @@ def map_site_order_payload(payload):
     internal = {
         "ticket_type": "livraison" if mode == "LIVRAISON" else "comptoir",
         "sales_channel": "SITE",
+        "site_coupon_requested": bool(str(payload.get("coupon_code") or "").strip()),
+        "site_bogo_expected": payload.get("bogo_expected"),
         "customer": customer,
         "items": items,
         "site_meta": {
@@ -295,4 +297,5 @@ def register_site_orders_bridge_isolated_phase6(app):
             return jsonify({"ok": False, "error": error}), 400
         internal.pop("site_allergy_comment", None)
         return jsonify({"ok": True, "internal": internal, "writes": False})
+
 
