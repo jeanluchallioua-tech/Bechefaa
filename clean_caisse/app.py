@@ -450,6 +450,25 @@ def create_order():
     except ValueError as exc:
         return jsonify(ok=False, error=str(exc)), 400
 
+    # Automatic website-only offer: never accept a browser-supplied discount.
+    if (request.environ.get("bechefaa.internal_dispatch") == "1"
+            and payload.get("sales_channel") == "SITE" and source == "EMPORTER"
+            and not payload.get("site_coupon_requested")):
+        from .site_bogo import quote as quote_bogo
+        try:
+            automatic = quote_bogo(db, normalized, source)
+            if automatic > subtotal:
+                raise ValueError("Remise invalide")
+            expected = payload.get("site_bogo_expected")
+            if expected is not None and Decimal(str(expected)) != automatic:
+                return jsonify(ok=False, error="La promotion a changé. Vérifiez le panier."), 409
+            discount, total = automatic, subtotal - automatic
+        except ValueError as exc:
+            return jsonify(ok=False, error=str(exc)), 409
+        except Exception:
+            app.logger.exception("site bogo checkout")
+            return jsonify(ok=False, error="Vérification de la promotion indisponible"), 503
+
     table_number = None
     table_label = None
     if source == "SALLE":
@@ -936,6 +955,7 @@ fetch('/api/orders/history',{cache:'no-store'}).then(async r=>{let d=await r.jso
 @app.get("/")
 def root():
     return "BÉCHÉFAA-Caisse clean backend", 200, {"Content-Type": "text/plain; charset=utf-8"}
+
 
 
 
