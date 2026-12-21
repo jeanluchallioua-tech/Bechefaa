@@ -163,6 +163,8 @@ register_deliveroo_menu_builder_phase6(app, db)
 register_deliveroo_menu_upload_phase6(app, db)
 register_marketplace_markup_phase6(app, db)
 register_site_coupons_phase6(app, db)
+from clean_caisse.site_bogo import register_site_bogo
+register_site_bogo(app, db)
 register_site_popup_phase6(app, db)
 register_religious_calendar_phase6(app, db)
 register_site_order_hours_phase6(app, db)
@@ -296,3 +298,4 @@ register_google_ads_admin(app, db)
 # One-time catalogue data change; leave historical orders and receipts untouched.
 from clean_caisse.catalog_garniture_label_migration import apply_catalog_garniture_migration
 apply_catalog_garniture_migration(app, db)
+
