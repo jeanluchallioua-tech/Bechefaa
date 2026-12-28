@@ -10,6 +10,16 @@ from zoneinfo import ZoneInfo
 from flask import Response, request
 
 
+def load_expense_note_order(conn, order_id):
+    """Lire le justificatif sans migration ni verrou exclusif sur les clients."""
+    return conn.execute(
+        """SELECT id, total, created_at, total_ht, tax_rate, tax_amount, total_ttc,
+                  payment_status, paid_amount
+           FROM caisse_orders WHERE id=%s""",
+        (order_id,),
+    ).fetchone()
+
+
 def register_order_expense_note_phase6(app, db, ensure_order_schema):
     def money(v):
         return f"{float(v or 0):.2f}".replace(".", ",") + " EUR"
@@ -33,27 +43,13 @@ def register_order_expense_note_phase6(app, db, ensure_order_schema):
 
         try:
             with db() as conn:
-                ensure_order_schema(conn)
-                conn.execute("ALTER TABLE caisse_orders ADD COLUMN IF NOT EXISTS total_ht NUMERIC(12,2) NULL")
-                conn.execute("ALTER TABLE caisse_orders ADD COLUMN IF NOT EXISTS tax_rate NUMERIC(5,2) NULL")
-                conn.execute("ALTER TABLE caisse_orders ADD COLUMN IF NOT EXISTS tax_amount NUMERIC(12,2) NULL")
-                conn.execute("ALTER TABLE caisse_orders ADD COLUMN IF NOT EXISTS total_ttc NUMERIC(12,2) NULL")
-                conn.execute("ALTER TABLE caisse_orders ADD COLUMN IF NOT EXISTS payment_status TEXT NULL")
-                conn.execute("ALTER TABLE caisse_orders ADD COLUMN IF NOT EXISTS payment_method TEXT NULL")
-                conn.execute("ALTER TABLE caisse_orders ADD COLUMN IF NOT EXISTS paid_amount NUMERIC(12,2) NULL")
-                row = conn.execute(
-                    """SELECT id,total,created_at,
-                              total_ht,tax_rate,tax_amount,total_ttc,
-                              payment_status,payment_method,paid_amount
-                       FROM caisse_orders WHERE id=%s LIMIT 1""",
-                    (order_id,),
-                ).fetchone()
-                cfg = identity(conn)
-                conn.commit()
+                row = load_expense_note_order(conn, order_id)
+                cfg = identity(conn) if row else {}
             if not row:
                 return "Commande introuvable", 404
-        except Exception as exc:
-            return "Note de frais indisponible : " + escape(str(exc)), 500
+        except Exception:
+            app.logger.exception("Échec de préparation de la note de frais")
+            return "Note de frais indisponible. Merci de réessayer.", 500
 
         total_ttc = float(row.get("total_ttc") if row.get("total_ttc") is not None else row.get("total") or 0)
         rate = float(row.get("tax_rate") if row.get("tax_rate") is not None else 10)

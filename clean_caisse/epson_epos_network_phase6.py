@@ -25,6 +25,8 @@ from PIL import Image, ImageDraw, ImageFont
 
 from flask import Response, jsonify, request, redirect
 
+from .order_expense_note_phase6 import load_expense_note_order
+
 
 DEFAULT_HOST = "192.168.10.112"
 DEFAULT_DEVICE_ID = "local_printer"
@@ -485,21 +487,18 @@ img{{width:330px;height:auto;display:block}}h2{{font-size:18px}}
                 persons = 1
             persons = max(1, min(persons, 99))
             with db() as conn:
-                order = _load_print_order(conn, order_id)
+                order = load_expense_note_order(conn, order_id)
                 if not order:
                     return "Commande introuvable", 404
-                pay = conn.execute(
-                    "SELECT payment_status,paid_amount FROM caisse_orders WHERE id=%s",
-                    (order_id,),
-                ).fetchone()
-                payment_status = str((pay or {}).get("payment_status") or "").strip().upper()
-                paid_amount = Decimal(str((pay or {}).get("paid_amount") or 0))
+                payment_status = str(order.get("payment_status") or "").strip().upper()
+                paid_amount = Decimal(str(order.get("paid_amount") or 0))
                 if paid_amount <= 0 and payment_status not in {"PAYÉE","PAYEE","PAID","ENCAISSÉE","ENCAISSEE"}:
                     return "Note de frais disponible uniquement après encaissement.", 409
                 identity = _load_identity(conn)
             return _assistant_launch_html(_expense_note_xml(order, identity, persons), "Note de frais")
-        except Exception as exc:
-            return "Impression Epson impossible : " + str(exc), 500
+        except Exception:
+            app.logger.exception("Échec de préparation de la note de frais Epson")
+            return "Note de frais indisponible. Merci de réessayer.", 500
 
     @app.get("/api/epson/config-phase6")
     def epson_config_phase6():
@@ -574,15 +573,11 @@ img{{width:330px;height:auto;display:block}}h2{{font-size:18px}}
                 persons = 1
             persons = max(1, min(persons, 99))
             with db() as conn:
-                order = _load_print_order(conn, order_id)
+                order = load_expense_note_order(conn, order_id)
                 if not order:
                     return "Commande introuvable", 404
-                pay = conn.execute(
-                    "SELECT payment_status,paid_amount FROM caisse_orders WHERE id=%s",
-                    (order_id,),
-                ).fetchone()
-                payment_status = str((pay or {}).get("payment_status") or "").strip().upper()
-                paid_amount = Decimal(str((pay or {}).get("paid_amount") or 0))
+                payment_status = str(order.get("payment_status") or "").strip().upper()
+                paid_amount = Decimal(str(order.get("paid_amount") or 0))
                 if paid_amount <= 0 and payment_status not in {"PAYÉE","PAYEE","PAID","ENCAISSÉE","ENCAISSEE"}:
                     return "Note de frais disponible uniquement après encaissement.", 409
                 identity = _load_identity(conn)
@@ -590,8 +585,9 @@ img{{width:330px;height:auto;display:block}}h2{{font-size:18px}}
             response = Response(xml, content_type="text/xml; charset=utf-8")
             response.headers["Cache-Control"] = "no-store"
             return response
-        except Exception as exc:
-            return "Note de frais Epson indisponible : " + str(exc), 500
+        except Exception:
+            app.logger.exception("Échec de préparation de la note de frais Epson")
+            return "Note de frais indisponible. Merci de réessayer.", 500
 
     @app.after_request
     def inject_epson_network_phase6(response):
