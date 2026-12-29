@@ -108,11 +108,11 @@ class DashboardTests(unittest.TestCase):
         self.assertIn('href="#publicite"', html)
         self.assertNotIn(".card:nth-child", html)
         panel = html.split('id="rubrique-publicite">')[1].split("</section>")[0]
-        self.assertEqual(panel.count('class="card"'), 4)
+        self.assertEqual(panel.count('class="card"'), 5)
         for slug in ("avis-google", "publicite-site", "promotions-site", "coupons-site"):
             link = 'href="/administration/' + slug + '"'
             self.assertEqual(html.count(link), 1)
             self.assertIn(link, panel)
         self.assertEqual(html.count('href="/administration/google-ads"'), 1)
-        self.assertNotIn("/administration/google-ads", panel)
+        self.assertIn("/administration/google-ads", panel)
         self.assertIn('href="/caisse/z/archive"', html)
