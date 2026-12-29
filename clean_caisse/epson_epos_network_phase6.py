@@ -234,11 +234,7 @@ def _expense_note_xml(order, identity=None, persons=1):
     return "".join(parts)
 
 
-def _assistant_launch_html(xml, title="Epson", site_order_id=None):
-    return_to=request.args.get('return_to','/pos')
-    if return_to not in ('/pos','/historique-modification'):return_to='/pos'
-    order_query = "&site_print_order=" + quote(str(site_order_id), safe="") if site_order_id else ""
-    back_url = return_to + ("?epson=pending" + order_query if site_order_id else "")
+def _assistant_print_url(xml, return_to, order_query=""):
     assistant_url = (
         "tmprintassistant://tmprintassistant.epson.com/print?"
         "ver=1"
@@ -251,6 +247,15 @@ def _assistant_launch_html(xml, title="Epson", site_order_id=None):
     )
     if 'Android' in request.headers.get('User-Agent',''):
         assistant_url='intent://'+assistant_url.split('://',1)[1]+'#Intent;scheme=tmprintassistant;package=com.epson.tmassistant;end'
+    return assistant_url
+
+
+def _assistant_launch_html(xml, title="Epson", site_order_id=None):
+    return_to=request.args.get('return_to','/pos')
+    if return_to not in ('/pos','/historique-modification'):return_to='/pos'
+    order_query = "&site_print_order=" + quote(str(site_order_id), safe="") if site_order_id else ""
+    back_url = return_to + ("?epson=pending" + order_query if site_order_id else "")
+    assistant_url = _assistant_print_url(xml, return_to, order_query)
     safe_url = assistant_url.replace("\\", "\\\\").replace("'", "\\'")
     html = f"""<!doctype html><html lang="fr"><head><meta charset="utf-8">
 <title>{title}</title>
