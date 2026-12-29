@@ -106,7 +106,7 @@ def register_google_ads_admin(app, db=None):
         if request.path != "/administration" or response.status_code != 200 or response.mimetype != "text/html" or session.get("caisse_auth") is not True:
             return response
         html = response.get_data(as_text=True)
-        marker = '<a class="card" href="/administration/publicite-site">'
+        marker = '<a class="card" href="/administration/marketplaces">'
         if marker in html and '/administration/google-ads' not in html:
             card = '<a class="card" href="/administration/google-ads"><div class="icon">📊</div><b>Google Ads</b><span>Suivi des performances publicitaires.</span></a>'
             response.set_data(html.replace(marker, card + marker, 1))
